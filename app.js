@@ -13,6 +13,16 @@ function getLocalDateDbStr(dateObj = new Date()) {
 
 // Global State
 let currentUser = null;
+let currentRole = 'ADMIN'; // 'ADMIN' or 'CHECKER'
+let currentChecker = null;
+let loginSelectedRole = 'ADMIN';
+let checkerFloorSelection = 'ALL';
+let checkerExpandedSlots = new Set();
+let checkerStatusFilter = 'ALL';
+let checkerSearchQuery = '';
+let checkerCardLookup = {};
+let pendingInspectCard = null;
+let selectedInspectStatus = 'TAKEN';
 let masterTimetableEntries = [];
 let allChecks = [];
 let checkersList = [];
@@ -26,17 +36,18 @@ let notifiedNotTakenIds = new Set();
 let activeTimetableDay = 'ALL';
 let activeTimetableFloor = 'ALL';
 let activeTimetableDept = 'ALL';
+let activeTimetableRoom = 'ALL';
+let activeTimetableType = 'ALL';
+let hasReceivedFirestoreTimetable = false;
+let pendingImportedTimetable = [];
 
-// Default 8 Lecture Slots
+// Default 5 Lecture Slots
 const DEFAULT_SLOTS = [
-  { index: 1, title: "Slot 1 (08:25 AM - 09:25 AM)", start: "08:25 AM", end: "09:25 AM" },
-  { index: 2, title: "Slot 2 (09:25 AM - 10:25 AM)", start: "09:25 AM", end: "10:25 AM" },
-  { index: 3, title: "Slot 3 (10:30 AM - 11:30 AM)", start: "10:30 AM", end: "11:30 AM" },
-  { index: 4, title: "Slot 4 (11:30 AM - 12:30 PM)", start: "11:30 AM", end: "12:30 PM" },
-  { index: 5, title: "Slot 5 (12:50 PM - 01:50 PM)", start: "12:50 PM", end: "01:50 PM" },
-  { index: 6, title: "Slot 6 (01:50 PM - 02:50 PM)", start: "01:50 PM", end: "02:50 PM" },
-  { index: 7, title: "Slot 7 (02:55 PM - 03:55 PM)", start: "02:55 PM", end: "03:55 PM" },
-  { index: 8, title: "Slot 8 (03:55 PM - 04:55 PM)", start: "03:55 PM", end: "04:55 PM" }
+  { index: 1, title: "Slot 1 (09:00 AM - 10:00 AM)", start: "09:00 AM", end: "10:00 AM" },
+  { index: 2, title: "Slot 2 (10:00 AM - 11:00 AM)", start: "10:00 AM", end: "11:00 AM" },
+  { index: 3, title: "Slot 3 (11:00 AM - 12:00 PM)", start: "11:00 AM", end: "12:00 PM" },
+  { index: 4, title: "Slot 4 (12:30 PM - 01:30 PM)", start: "12:30 PM", end: "01:30 PM" },
+  { index: 5, title: "Slot 5 (01:30 PM - 02:30 PM)", start: "01:30 PM", end: "02:30 PM" }
 ];
 
 // Document Ready Initialization
@@ -45,11 +56,93 @@ document.addEventListener('DOMContentLoaded', () => {
   initDateSelectors();
   initNavigation();
   initFilters();
+  initTimetableImportDropzone();
 });
 
 /* ==========================================================================
-   1. AUTHENTICATION & SESSION MANAGEMENT
+   1. AUTHENTICATION & SESSION MANAGEMENT (ADMIN + FLOOR INSPECTOR)
    ========================================================================== */
+function switchLoginRole(role) {
+  loginSelectedRole = role === 'CHECKER' ? 'CHECKER' : 'ADMIN';
+  document.querySelectorAll('#authRoleTabs .auth-role-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-role') === loginSelectedRole);
+  });
+
+  const titleEl = document.getElementById('authWelcomeTitle');
+  const subEl = document.getElementById('authWelcomeSub');
+  const emailEl = document.getElementById('emailInput');
+  const btnEl = document.getElementById('btnLogin');
+  const authError = document.getElementById('authError');
+  if (authError) authError.style.display = 'none';
+
+  if (loginSelectedRole === 'CHECKER') {
+    if (titleEl) titleEl.textContent = 'Welcome, Floor Inspector!';
+    if (subEl) subEl.textContent = 'Sign in with your Floor Inspector Email / Mobile & Password';
+    if (emailEl) emailEl.placeholder = 'Enter Inspector Email or Mobile';
+    if (btnEl) btnEl.innerHTML = 'Sign In as Inspector <i class="fas fa-arrow-right" style="margin-left: 6px;"></i>';
+  } else {
+    if (titleEl) titleEl.textContent = 'Welcome Back, Admin!';
+    if (subEl) subEl.textContent = 'Sign in to access your master inspection dashboard';
+    if (emailEl) emailEl.placeholder = 'Enter your Email ID';
+    if (btnEl) btnEl.innerHTML = 'Sign In to Portal <i class="fas fa-arrow-right" style="margin-left: 6px;"></i>';
+  }
+}
+
+async function authenticateCheckerFromFirestore(loginIdRaw, passwordRaw) {
+  const cleanId = String(loginIdRaw || '').trim().toLowerCase();
+  const cleanPass = String(passwordRaw || '').trim();
+
+  // Check Firestore checkers collection (handles chk_* docIds, email-keyed docs, mobileNo login, mixed-case)
+  const snapshot = await db.collection('checkers').get();
+  const matches = [];
+  snapshot.forEach(doc => {
+    const d = doc.data() || {};
+    const emailVal = String(d.email || (doc.id.includes('@') ? doc.id : '')).trim();
+    const mobileVal = String(d.mobileNo || '').trim();
+    const docIdMatch = doc.id.trim().toLowerCase() === cleanId;
+    const emailMatch = emailVal.toLowerCase() === cleanId;
+    const mobileMatch = mobileVal !== '' && mobileVal === cleanId;
+    if (docIdMatch || emailMatch || mobileMatch) {
+      matches.push({
+        id: String(d.id || doc.id).trim(),
+        docId: doc.id,
+        name: String(d.name || emailVal.split('@')[0] || 'Floor Inspector').trim(),
+        email: emailVal.toLowerCase(),
+        mobileNo: mobileVal,
+        password: String(d.password == null ? '' : d.password).trim(),
+        assignedFloor: String(d.assignedFloor || d.floor || 'Third Floor').trim()
+      });
+    }
+  });
+
+  if (matches.length > 0) {
+    const exactMatch = matches.find(c => c.password === '' || c.password === cleanPass);
+    const chosen = exactMatch || matches[0];
+    if (chosen.password === '' || chosen.password === cleanPass) {
+      return { ok: true, checker: chosen };
+    }
+    return { ok: false, error: 'Incorrect password entered for Floor Inspector account.' };
+  }
+
+  // Demo fallback credentials (matches Android app)
+  if ((cleanId === 'check@bvit.edu' || cleanId === 'checker@bvit.edu') && (cleanPass === 'check123' || cleanPass === 'checker123')) {
+    return {
+      ok: true,
+      checker: {
+        id: 'checker_bvit_01',
+        docId: cleanId,
+        name: 'Checker BVIT',
+        email: cleanId,
+        mobileNo: '',
+        password: cleanPass,
+        assignedFloor: 'Third Floor'
+      }
+    };
+  }
+
+  return { ok: false, error: 'Floor Inspector account not found. Please verify your Email/Mobile and Password.' };
+}
+
 function initAuthUI() {
   const loginForm = document.getElementById('loginForm');
   const authWrapper = document.getElementById('authWrapper');
@@ -65,19 +158,33 @@ function initAuthUI() {
     });
   }
 
-  // Check persistent admin session or Firebase Auth state
-  const savedSession = localStorage.getItem('bvit_admin_logged_in');
-  if (savedSession === 'true') {
+  // Check persistent Checker or Admin session
+  const savedRole = localStorage.getItem('bvit_user_role');
+  const savedCheckerRaw = localStorage.getItem('bvit_checker_session');
+  const savedAdminSession = localStorage.getItem('bvit_admin_logged_in');
+
+  if (savedRole === 'CHECKER' && savedCheckerRaw) {
+    try {
+      const parsedChecker = JSON.parse(savedCheckerRaw);
+      if (parsedChecker && (parsedChecker.email || parsedChecker.docId)) {
+        if (authWrapper) authWrapper.style.display = 'none';
+        onCheckerLoggedIn(parsedChecker);
+      }
+    } catch (_) {}
+  } else if (savedAdminSession === 'true') {
     currentUser = { email: 'admin@bvit.edu', displayName: 'Administrator' };
     if (authWrapper) authWrapper.style.display = 'none';
     onAdminLoggedIn('admin@bvit.edu', 'Administrator');
   } else {
+    switchLoginRole('CHECKER');
     if (authWrapper) authWrapper.style.display = 'flex';
   }
 
   auth.onAuthStateChanged((user) => {
+    if (localStorage.getItem('bvit_user_role') === 'CHECKER') return;
     if (user && (user.email.includes('admin') || user.email === 'admin@bvit.edu')) {
       currentUser = user;
+      localStorage.setItem('bvit_user_role', 'ADMIN');
       localStorage.setItem('bvit_admin_logged_in', 'true');
       onAdminLoggedIn(user.email, user.displayName || 'Administrator');
     }
@@ -95,33 +202,109 @@ function initAuthUI() {
       authError.style.display = 'none';
 
       try {
-        const cred = await auth.signInWithEmailAndPassword(email, password);
-        currentUser = cred.user;
-        localStorage.setItem('bvit_admin_logged_in', 'true');
-        onAdminLoggedIn(cred.user.email, cred.user.displayName || 'Administrator');
-      } catch (err) {
-        if ((email.toLowerCase() === 'admin@bvit.edu' || email.toLowerCase() === 'admin') && password === 'admin123') {
-          currentUser = { email: 'admin@bvit.edu', displayName: 'Administrator' };
+        if (loginSelectedRole === 'CHECKER') {
+          const res = await authenticateCheckerFromFirestore(email, password);
+          if (res.ok && res.checker) {
+            localStorage.setItem('bvit_user_role', 'CHECKER');
+            localStorage.setItem('bvit_checker_session', JSON.stringify(res.checker));
+            localStorage.removeItem('bvit_admin_logged_in');
+            onCheckerLoggedIn(res.checker);
+          } else {
+            authError.textContent = res.error || 'Invalid Floor Inspector credentials!';
+            authError.style.display = 'block';
+          }
+          return;
+        }
+
+        // ADMIN LOGIN
+        try {
+          const cred = await auth.signInWithEmailAndPassword(email, password);
+          currentUser = cred.user;
+          localStorage.setItem('bvit_user_role', 'ADMIN');
           localStorage.setItem('bvit_admin_logged_in', 'true');
-          onAdminLoggedIn('admin@bvit.edu', 'Administrator');
-        } else {
-          authError.textContent = err.message.replace('Firebase: ', '') || 'Invalid admin credentials!';
-          authError.style.display = 'block';
+          localStorage.removeItem('bvit_checker_session');
+          onAdminLoggedIn(cred.user.email, cred.user.displayName || 'Administrator');
+        } catch (err) {
+          if ((email.toLowerCase() === 'admin@bvit.edu' || email.toLowerCase() === 'admin') && password === 'admin123') {
+            currentUser = { email: 'admin@bvit.edu', displayName: 'Administrator' };
+            localStorage.setItem('bvit_user_role', 'ADMIN');
+            localStorage.setItem('bvit_admin_logged_in', 'true');
+            localStorage.removeItem('bvit_checker_session');
+            onAdminLoggedIn('admin@bvit.edu', 'Administrator');
+          } else {
+            authError.textContent = err.message.replace('Firebase: ', '') || 'Invalid admin credentials!';
+            authError.style.display = 'block';
+          }
         }
       } finally {
-        btn.innerHTML = 'Sign In to Portal <i class="fas fa-arrow-right"></i>';
+        switchLoginRole(loginSelectedRole);
         btn.disabled = false;
       }
     });
   }
 }
 
+function applyRoleLayoutUI() {
+  const isChecker = currentRole === 'CHECKER';
+  const ttNav = document.getElementById('sidebarAdminOnlyTimetable');
+  const chkNav = document.getElementById('sidebarAdminOnlyCheckers');
+  const profNav = document.getElementById('sidebarCheckerProfileItem');
+  const subEl = document.getElementById('sidebarRoleSubtitle');
+  const dashLbl = document.getElementById('navDashboardLabel');
+  const repLbl = document.getElementById('navReportsLabel');
+  const avatarEl = document.getElementById('sidebarUserAvatar');
+  const adminControls = document.getElementById('adminDashboardControls');
+  const checkerBanner = document.getElementById('checkerWorkspaceBanner');
+  const checkerFiltersBar = document.getElementById('checkerQuickFiltersBar');
+  const delRepBtn = document.getElementById('btnDeleteReportsBulk');
+  const repInspWrap = document.getElementById('reportInspectorFilterWrap');
+
+  if (ttNav) ttNav.style.display = isChecker ? 'none' : '';
+  if (chkNav) chkNav.style.display = isChecker ? 'none' : '';
+  if (profNav) profNav.style.display = isChecker ? '' : 'none';
+  if (subEl) subEl.textContent = isChecker ? 'Inspector Workspace' : 'Admin Workspace';
+  if (dashLbl) dashLbl.textContent = isChecker ? 'Lecture Checking' : 'Live Dashboard';
+  if (repLbl) repLbl.textContent = isChecker ? 'My Reports' : 'Official Reports';
+  if (avatarEl) avatarEl.textContent = isChecker ? '🧑‍💼' : 'AD';
+  if (adminControls) adminControls.style.display = isChecker ? 'none' : '';
+  if (checkerBanner) checkerBanner.style.display = isChecker ? 'flex' : 'none';
+  if (checkerFiltersBar) checkerFiltersBar.style.display = isChecker ? 'flex' : 'none';
+  if (delRepBtn) delRepBtn.style.display = isChecker ? 'none' : '';
+  if (repInspWrap) repInspWrap.style.display = isChecker ? 'none' : '';
+}
+
 function onAdminLoggedIn(email, name) {
+  currentRole = 'ADMIN';
+  currentChecker = null;
   const authWrapper = document.getElementById('authWrapper');
   if (authWrapper) authWrapper.style.display = 'none';
 
   document.getElementById('adminNameDisplay').textContent = name;
   document.getElementById('adminRoleDisplay').textContent = email;
+
+  applyRoleLayoutUI();
+  switchSection('dashboard');
+
+  // Load All Master Data & Realtime Listeners
+  loadMasterTimetable();
+  observeCheckersList();
+  observeChecksForDate(selectedDate);
+}
+
+function onCheckerLoggedIn(checker) {
+  currentRole = 'CHECKER';
+  currentChecker = checker;
+  currentUser = { email: checker.email, displayName: checker.name };
+  checkerFloorSelection = isAllFloorsWeb(checker.assignedFloor) ? 'ALL' : checker.assignedFloor;
+
+  const authWrapper = document.getElementById('authWrapper');
+  if (authWrapper) authWrapper.style.display = 'none';
+
+  document.getElementById('adminNameDisplay').textContent = checker.name || 'Floor Inspector';
+  document.getElementById('adminRoleDisplay').textContent = `Floor: ${checker.assignedFloor || 'Assigned Floor'}`;
+
+  applyRoleLayoutUI();
+  switchSection('dashboard');
 
   // Load All Master Data & Realtime Listeners
   loadMasterTimetable();
@@ -130,10 +313,19 @@ function onAdminLoggedIn(email, name) {
 }
 
 function logoutAdmin() {
-  auth.signOut().catch(() => {});
+  auth.signOut().catch(() => { });
   localStorage.removeItem('bvit_admin_logged_in');
+  localStorage.removeItem('bvit_user_role');
+  localStorage.removeItem('bvit_checker_session');
+  currentRole = 'ADMIN';
+  currentChecker = null;
+  currentUser = null;
+  checkerExpandedSlots = new Set();
+  checkerStatusFilter = 'ALL';
+  checkerSearchQuery = '';
   document.getElementById('emailInput').value = '';
   document.getElementById('passwordInput').value = '';
+  switchLoginRole('CHECKER');
   const authWrapper = document.getElementById('authWrapper');
   if (authWrapper) authWrapper.style.display = 'flex';
 }
@@ -219,7 +411,11 @@ function switchSection(sectionName) {
   const targetPanel = document.getElementById(`panel-${sectionName}`);
   if (targetPanel) targetPanel.classList.add('active');
 
-  const titles = {
+  const titles = currentRole === 'CHECKER' ? {
+    dashboard: { title: 'Floor Lecture Checking', sub: `Inspect & mark lectures for ${currentChecker ? currentChecker.assignedFloor : 'your assigned floor'}` },
+    reports: { title: 'My Inspection Reports', sub: 'View submitted and pending inspections on your floor' },
+    profile: { title: 'Inspector Profile', sub: 'Your floor assignment & password settings' }
+  } : {
     dashboard: { title: 'Live Inspection Dashboard', sub: 'Real-time overview of current lecture inspections' },
     reports: { title: 'Official Inspection Reports', sub: 'Filtered history logs, analytics & print export' },
     timetable: { title: 'Master Timetable Explorer', sub: 'Classroom & laboratory schedule database' },
@@ -233,9 +429,12 @@ function switchSection(sectionName) {
   if (sectionName === 'reports') {
     filterReports();
   } else if (sectionName === 'timetable') {
+    populateRoomFilterDropdown();
     renderTimetableTable();
   } else if (sectionName === 'checkers') {
     renderCheckersList();
+  } else if (sectionName === 'profile') {
+    renderCheckerProfile();
   }
 }
 
@@ -321,24 +520,42 @@ function resetAllFilters() {
 async function loadMasterTimetable() {
   observeMasterTimetableRealtime();
   const localList = (typeof DEFAULT_MASTER_TIMETABLE !== 'undefined' && Array.isArray(DEFAULT_MASTER_TIMETABLE)) ? DEFAULT_MASTER_TIMETABLE : ((typeof window !== 'undefined' && Array.isArray(window.TIMETABLE_MASTER_DATA)) ? window.TIMETABLE_MASTER_DATA : null);
-  if (localList && localList.length > 0 && masterTimetableEntries.length === 0) {
+  if (!hasReceivedFirestoreTimetable && localList && localList.length > 0 && masterTimetableEntries.length === 0) {
     masterTimetableEntries = sanitizeTimetable(localList);
+    populateRoomFilterDropdown();
     renderDashboard();
   }
 }
 
 function observeMasterTimetableRealtime() {
   db.collection('timetable_master').doc('master_bundle').onSnapshot((doc) => {
+    hasReceivedFirestoreTimetable = true;
     if (doc.exists && doc.data()) {
       const data = doc.data();
       let entries = [];
-      if (typeof data.jsonData === 'string' && data.jsonData.length > 0) {
-        try { entries = JSON.parse(data.jsonData); } catch (e) {}
-      } else if (Array.isArray(data.entries) && data.entries.length > 0) {
+      let hasExplicitEmpty = false;
+
+      if (typeof data.jsonData === 'string') {
+        try {
+          const parsed = JSON.parse(data.jsonData);
+          if (Array.isArray(parsed)) {
+            entries = parsed;
+            if (parsed.length === 0) hasExplicitEmpty = true;
+          }
+        } catch (e) { }
+      } else if (Array.isArray(data.entries)) {
         entries = data.entries;
+        if (entries.length === 0) hasExplicitEmpty = true;
       }
+
       if (entries.length > 0) {
         masterTimetableEntries = sanitizeTimetable(entries);
+        populateRoomFilterDropdown();
+        renderDashboard();
+        if (activeSection === 'timetable') renderTimetableTable();
+      } else if (hasExplicitEmpty || data.cleared === true || data.count === 0) {
+        masterTimetableEntries = [];
+        populateRoomFilterDropdown();
         renderDashboard();
         if (activeSection === 'timetable') renderTimetableTable();
       }
@@ -348,11 +565,68 @@ function observeMasterTimetableRealtime() {
   });
 }
 
+/**
+ * Syncs a timetable array to both Firestore master bundle documents.
+ */
+async function syncTimetableArrayToFirestore(entriesArray, extraFields = {}) {
+  const now = Date.now();
+  const jsonString = JSON.stringify(entriesArray);
+  const payload = {
+    jsonData: jsonString,
+    updatedAt: now,
+    version: now,
+    totalEntries: entriesArray.length,
+    count: entriesArray.length,
+    cleared: entriesArray.length === 0,
+    ...extraFields
+  };
+  await Promise.all([
+    db.collection('timetable_master').doc('master_bundle').set(payload),
+    db.collection('timetable').doc('master_bundle').set(payload)
+  ]);
+}
+
+/**
+ * Batch-deletes an array of Firestore DocumentReferences in chunks of 400.
+ */
+async function deleteFirestoreDocRefsInBatches(docRefs) {
+  let deletedCount = 0;
+  for (let i = 0; i < docRefs.length; i += 400) {
+    const batch = db.batch();
+    const chunk = docRefs.slice(i, i + 400);
+    chunk.forEach(ref => batch.delete(ref));
+    await batch.commit();
+    deletedCount += chunk.length;
+  }
+  return deletedCount;
+}
+
+/**
+ * Deletes any legacy or individual timetable documents other than master_bundle
+ * from both timetable_master and timetable collections.
+ */
+async function deleteExtraTimetableDocsInFirestore() {
+  const collections = ['timetable_master', 'timetable'];
+  let deletedDocsCount = 0;
+
+  for (const colName of collections) {
+    const snapshot = await db.collection(colName).get();
+    const docsToDelete = [];
+    snapshot.forEach(doc => {
+      if (doc.id !== 'master_bundle') {
+        docsToDelete.push(doc.ref);
+      }
+    });
+    deletedDocsCount += await deleteFirestoreDocRefsInBatches(docsToDelete);
+  }
+  return deletedDocsCount;
+}
+
 async function forceSyncTimetableToCloud() {
-  const localList = (typeof DEFAULT_MASTER_TIMETABLE !== 'undefined' && Array.isArray(DEFAULT_MASTER_TIMETABLE)) 
-    ? DEFAULT_MASTER_TIMETABLE 
+  const localList = (typeof DEFAULT_MASTER_TIMETABLE !== 'undefined' && Array.isArray(DEFAULT_MASTER_TIMETABLE))
+    ? DEFAULT_MASTER_TIMETABLE
     : ((typeof window !== 'undefined' && Array.isArray(window.TIMETABLE_MASTER_DATA)) ? window.TIMETABLE_MASTER_DATA : null);
-  
+
   if (!localList || localList.length === 0) {
     alert("No local timetable data found to sync.");
     return;
@@ -360,22 +634,9 @@ async function forceSyncTimetableToCloud() {
 
   try {
     const cleanList = sanitizeTimetable(localList);
-    const jsonStr = JSON.stringify(cleanList);
-    await db.collection('timetable_master').doc('master_bundle').set({
-      jsonData: jsonStr,
-      updatedAt: Date.now(),
-      version: Date.now(),
-      totalEntries: cleanList.length,
-      count: cleanList.length
-    });
-    await db.collection('timetable').doc('master_bundle').set({
-      jsonData: jsonStr,
-      updatedAt: Date.now(),
-      version: Date.now(),
-      totalEntries: cleanList.length,
-      count: cleanList.length
-    });
+    await syncTimetableArrayToFirestore(cleanList);
     masterTimetableEntries = cleanList;
+    populateRoomFilterDropdown();
     renderDashboard();
     renderTimetableTable();
     showLiveToast('Cloud Sync Success', `Uploaded ${cleanList.length} timetable slots live to Firestore!`, 'success');
@@ -407,10 +668,24 @@ function observeCheckersList() {
   db.collection('checkers').onSnapshot((snapshot) => {
     const list = [];
     snapshot.forEach(doc => {
-      list.push({ id: doc.id, ...doc.data() });
+      list.push({ ...doc.data(), id: doc.id, docId: doc.id });
     });
     checkersList = list.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
     populateCheckerDropdowns();
+    if (currentRole === 'CHECKER' && currentChecker) {
+      const updatedMe = checkersList.find(c =>
+        (currentChecker.docId && c.docId === currentChecker.docId) ||
+        (currentChecker.email && (c.email || '').toLowerCase() === currentChecker.email.toLowerCase())
+      );
+      if (updatedMe) {
+        currentChecker = { ...currentChecker, ...updatedMe };
+        localStorage.setItem('bvit_checker_session', JSON.stringify(currentChecker));
+        document.getElementById('adminNameDisplay').textContent = currentChecker.name || 'Floor Inspector';
+        document.getElementById('adminRoleDisplay').textContent = `Floor: ${currentChecker.assignedFloor || 'Assigned Floor'}`;
+        if (activeSection === 'dashboard') renderDashboard();
+        if (activeSection === 'profile') renderCheckerProfile();
+      }
+    }
     if (activeSection === 'checkers') renderCheckersList();
   });
 }
@@ -461,9 +736,9 @@ function observeChecksForDate(dateStr) {
         const item = { id: doc.id, ...doc.data() };
         list.push(item);
 
-        // Instant Audio Alert & Toast ONLY for NEW NOT_TAKEN check after initial load
+        // Instant Audio Alert & Toast ONLY for Admin on NEW NOT_TAKEN check after initial load
         const isNotTaken = (item.status || '').toUpperCase() === 'NOT_TAKEN';
-        if (isNotTaken) {
+        if (isNotTaken && currentRole === 'ADMIN') {
           if (!isInitialChecksLoad && !notifiedNotTakenIds.has(item.id)) {
             notifiedNotTakenIds.add(item.id);
             playAlertSound();
@@ -521,7 +796,53 @@ function isEntryInExactSlot(entryTimeSlot, slotStart) {
   const eStart = parts[0] || '';
   const sNorm = normTime(slotStart);
   const esNorm = normTime(eStart);
-  return esNorm === sNorm || (esNorm.length >= 3 && sNorm.startsWith(esNorm.substring(0, 3))) || (sNorm.length >= 3 && esNorm.startsWith(sNorm.substring(0, 3)));
+  return esNorm === sNorm;
+}
+
+function parseTimeMinutes(timeStr) {
+  const clean = (timeStr || '').trim().replace(/\./g, ':').toLowerCase();
+  const m = clean.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/);
+  if (!m) return 9999;
+  let h = parseInt(m[1], 10);
+  const min = parseInt(m[2] || '0', 10);
+  const meridiem = m[3];
+  if (meridiem === 'pm' && h < 12) h += 12;
+  else if (meridiem === 'am' && h === 12) h = 0;
+  else if (!meridiem && h >= 1 && h <= 7) h += 12;
+  return h * 60 + min;
+}
+
+function getEffectiveSlotsForDay(dayFilteredEntries) {
+  if (!dayFilteredEntries || dayFilteredEntries.length === 0) return DEFAULT_SLOTS;
+
+  const customSlotsMap = new Map();
+  let hasUnmatchedSlot = false;
+
+  dayFilteredEntries.forEach(e => {
+    const rawSlot = (e.timeSlot || '').trim();
+    if (!rawSlot) return;
+    const rawStart = rawSlot.split(/[-to]/)[0].trim();
+    const matchedDefault = DEFAULT_SLOTS.some(s => normTime(rawStart) === normTime(s.start));
+    if (!matchedDefault) hasUnmatchedSlot = true;
+
+    const parts = rawSlot.split('-').map(p => p.trim());
+    const start = parts[0] || rawSlot;
+    const end = parts[1] || '';
+    const key = normTime(start);
+    if (!customSlotsMap.has(key)) {
+      customSlotsMap.set(key, { start, end, full: rawSlot, sortMins: parseTimeMinutes(start) });
+    }
+  });
+
+  if (!hasUnmatchedSlot) return DEFAULT_SLOTS;
+
+  const sorted = Array.from(customSlotsMap.values()).sort((a, b) => a.sortMins - b.sortMins);
+  return sorted.map((s, idx) => ({
+    index: idx + 1,
+    title: `Slot ${idx + 1} (${s.full})`,
+    start: s.start,
+    end: s.end
+  }));
 }
 
 function isCheckInExactSlot(checkSlotId, checkStart, slotStart, slotIndex) {
@@ -654,11 +975,84 @@ function selectStatusFromPrompt(statusVal) {
   renderDashboard();
 }
 
+function isAllFloorsWeb(floorName) {
+  const clean = String(floorName || '').trim().toLowerCase();
+  return clean === 'all floors' || clean === 'all';
+}
+
+function canonicalFloorNameWeb(floorName) {
+  const clean = String(floorName || '').trim();
+  if (!clean) return '';
+  if (isAllFloorsWeb(clean)) return 'All Floors';
+  const lower = clean.toLowerCase();
+  if (lower.includes('ground') || lower.includes('w/s') || lower.includes('labs &')) return 'Ground Floor (Labs & W/S)';
+  if (lower.startsWith('first') || lower.startsWith('1st') || lower === '1') return 'First Floor';
+  if (lower.startsWith('second') || lower.startsWith('2nd') || lower === '2') return 'Second Floor';
+  if (lower.startsWith('third') || lower.startsWith('3rd') || lower === '3') return 'Third Floor';
+  if (lower.startsWith('fourth') || lower.startsWith('4th') || lower === '4') return 'Fourth Floor';
+  return clean;
+}
+
+function isRoomOnFloorWeb(roomNo, targetFloor) {
+  if (isAllFloorsWeb(targetFloor)) return true;
+  const r = String(roomNo || '').trim().toUpperCase();
+  if (!r) return false;
+  const canon = canonicalFloorNameWeb(targetFloor);
+  if (canon === 'First Floor') return /^1\d{2}/.test(r);
+  if (canon === 'Second Floor') return /^2\d{2}/.test(r);
+  if (canon === 'Third Floor') return /^3\d{2}/.test(r) || r.startsWith('3');
+  if (canon === 'Fourth Floor') return /^4\d{2}/.test(r) || r.startsWith('4');
+  if (canon === 'Ground Floor (Labs & W/S)') {
+    return r.startsWith('0') || r.startsWith('G') || r.includes('LAB') || r.includes('WORKSHOP') ||
+      r.includes('W/S') || r.includes('DRAWING') || r.includes('CHEMISTRY') || r.includes('PHYSICS') ||
+      r.includes('POWER') || r.includes('THERMAL') || r.includes('MACHINE') || r.includes('SOM') || r.includes('CNC');
+  }
+  return false;
+}
+
+function matchesFloorWeb(entryFloor, targetFloor, roomNo = '') {
+  if (isAllFloorsWeb(targetFloor)) return true;
+  const targetClean = String(targetFloor || '').trim();
+  if (!targetClean) return false;
+  const targetCanon = canonicalFloorNameWeb(targetClean);
+  const entryClean = String(entryFloor || '').trim();
+  if (entryClean) {
+    if (canonicalFloorNameWeb(entryClean).toLowerCase() === targetCanon.toLowerCase()) return true;
+    const prefix = targetClean.split('(')[0].trim().toLowerCase();
+    if (entryClean.toLowerCase().includes(prefix) || targetClean.toLowerCase().includes(entryClean.toLowerCase())) {
+      return true;
+    }
+  }
+  if (roomNo) return isRoomOnFloorWeb(roomNo, targetCanon);
+  return false;
+}
+
+function getSlotTimingStatusWeb(slotStart, slotEnd, dateStr) {
+  const todayDb = getLocalDateDbStr();
+  if (dateStr < todayDb) {
+    return { isOpen: false, isUpcoming: false, isExpired: true, label: `EXPIRED (${slotEnd})` };
+  }
+  if (dateStr > todayDb) {
+    return { isOpen: false, isUpcoming: true, isExpired: false, label: `UPCOMING (${slotStart})` };
+  }
+  const now = new Date();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const sMins = parseTimeMinutes(slotStart);
+  const eMins = parseTimeMinutes(slotEnd);
+  if (nowMins < sMins) return { isOpen: false, isUpcoming: true, isExpired: false, label: `Opens at ${slotStart}` };
+  if (nowMins >= sMins && nowMins <= eMins) return { isOpen: true, isUpcoming: false, isExpired: false, label: 'LIVE NOW' };
+  return { isOpen: false, isUpcoming: false, isExpired: true, label: `EXPIRED (${slotEnd})` };
+}
+
 function renderDashboard() {
+  if (currentRole === 'CHECKER' && currentChecker) {
+    renderCheckerDashboard();
+    return;
+  }
   const dayName = getDayOfWeek(selectedDate);
   const dayFilteredEntries = masterTimetableEntries.filter(e => {
-    return e.day.toLowerCase() === dayName.toLowerCase() || 
-           (dayName.length >= 3 && e.day.toLowerCase().startsWith(dayName.substring(0, 3).toLowerCase()));
+    return e.day.toLowerCase() === dayName.toLowerCase() ||
+      (dayName.length >= 3 && e.day.toLowerCase().startsWith(dayName.substring(0, 3).toLowerCase()));
   });
 
   const slotsContainer = document.getElementById('slotsContainer');
@@ -668,14 +1062,15 @@ function renderDashboard() {
   let totalExpected = 0;
   let totalDisplayedCards = 0;
 
-  const hasFilterSelected = (activeSlotFilter !== '' && activeSlotFilter !== 'ALL') || 
-                            (activeStatusFilter !== '' && activeStatusFilter !== 'ALL') || 
-                            (activeFloorFilter !== 'ALL') || 
-                            (searchQuery !== '');
+  const hasFilterSelected = (activeSlotFilter !== '' && activeSlotFilter !== 'ALL') ||
+    (activeStatusFilter !== '' && activeStatusFilter !== 'ALL') ||
+    (activeFloorFilter !== 'ALL') ||
+    (searchQuery !== '');
 
-  DEFAULT_SLOTS.forEach(slot => {
+  const effectiveSlots = getEffectiveSlotsForDay(dayFilteredEntries);
+  effectiveSlots.forEach(slot => {
     const slotEntries = dayFilteredEntries.filter(e => isEntryInExactSlot(e.timeSlot, slot.start));
-    
+
     // Group by Room + Class + Subject
     const grouped = {};
     slotEntries.forEach(e => {
@@ -691,6 +1086,7 @@ function renderDashboard() {
           subject: e.subject,
           teachers: [e.teacherName.trim()].filter(Boolean),
           teacherName: e.teacherName.trim(),
+          lectureType: normalizeLectureType(e.lectureType || e.type, e),
           timeSlot: `${slot.start} - ${slot.end}`
         };
       } else {
@@ -709,13 +1105,13 @@ function renderDashboard() {
     const usedCheckIds = new Set();
     const cardsHtml = roomCards.map(card => {
       // Find matching check strictly by Room, Slot, and Class
-      const matchedCheck = allChecks.find(c => 
+      const matchedCheck = allChecks.find(c =>
         (c.id ? !usedCheckIds.has(c.id) : true) &&
         isRoomMatching(c.classRoom, card.roomNo) &&
         isCheckInExactSlot(c.lectureSlotId, c.startTime, slot.start, slot.index) &&
         isClassMatching(c.className, card.classDiv) &&
         ((c.subject || '').toUpperCase().includes(card.subject.toUpperCase()) || (card.subject || '').toUpperCase().includes((c.subject || '').toUpperCase()) || !c.subject)
-      ) || allChecks.find(c => 
+      ) || allChecks.find(c =>
         (c.id ? !usedCheckIds.has(c.id) : true) &&
         isRoomMatching(c.classRoom, card.roomNo) &&
         isCheckInExactSlot(c.lectureSlotId, c.startTime, slot.start, slot.index) &&
@@ -753,7 +1149,7 @@ function renderDashboard() {
         if (!fullTxt.includes(searchQuery)) return '';
       }
 
-      const isPr = card.classDiv.includes('Batch') || card.subject.toUpperCase().includes('LAB') || card.roomNo.toUpperCase().includes('LAB') || card.roomNo.toUpperCase().includes('WORKSHOP');
+      const isPr = normalizeLectureType(card.lectureType, card) === 'PR';
 
       return `
         <div class="room-card status-${status.toLowerCase().replace('_', '-')}">
@@ -862,7 +1258,7 @@ function renderDashboard() {
           <div class="prompt-group-card">
             <div class="prompt-group-header">
               <i class="fas fa-clock" style="color: var(--primary-light);"></i>
-              <span>Select Time Slot (1 to 8)</span>
+              <span>Select Time Slot (1 to 5)</span>
             </div>
             <div class="quick-slots-grid">
               ${DEFAULT_SLOTS.map(s => `
@@ -940,9 +1336,804 @@ function renderDashboard() {
 }
 
 /* ==========================================================================
+   4B. FLOOR INSPECTOR (CHECKER) WORKSPACE & LECTURE CHECKING ENGINE
+   ========================================================================== */
+function updateStatCardActiveStates(activeKey) {
+  document.querySelectorAll('.stat-card[data-stat-filter]').forEach(el => {
+    const key = el.getAttribute('data-stat-filter');
+    el.classList.toggle('stat-filter-active', !!activeKey && activeKey !== 'ALL' && key === activeKey);
+  });
+}
+
+function handleStatCardClick(filterKey) {
+  if (currentRole === 'CHECKER') {
+    const nextFilter = (checkerStatusFilter === filterKey && filterKey !== 'ALL') ? 'ALL' : filterKey;
+    setCheckerStatusFilter(nextFilter);
+    return;
+  }
+  const map = {
+    'ALL': { val: '', label: 'All Status' },
+    'TAKEN': { val: 'TAKEN', label: 'Taken' },
+    'NOT_TAKEN': { val: 'NOT_TAKEN', label: 'Not Taken' },
+    'PENDING': { val: 'PENDING', label: 'Pending' }
+  };
+  const target = map[filterKey] || map['ALL'];
+  if (typeof handleCustomStatusSelect === 'function') {
+    handleCustomStatusSelect(target.val, target.label);
+  }
+  updateStatCardActiveStates(filterKey);
+}
+
+function setCheckerStatusFilter(status) {
+  checkerStatusFilter = status || 'ALL';
+  renderCheckerDashboard();
+}
+
+function onCheckerSearchInput(val) {
+  checkerSearchQuery = (val || '').trimStart();
+  renderCheckerDashboard();
+  const inp = document.getElementById('checkerSearchInputEl');
+  if (inp) {
+    inp.focus();
+    const len = inp.value.length;
+    inp.setSelectionRange(len, len);
+  }
+}
+
+function toggleAllCheckerSlots(expandAll) {
+  if (expandAll) {
+    DEFAULT_SLOTS.forEach(s => checkerExpandedSlots.add(s.index));
+    // Also keep any existing dynamic slots expanded if present
+    document.querySelectorAll('.checker-slot-card[data-slot-index]').forEach(el => {
+      const idx = parseInt(el.getAttribute('data-slot-index'), 10);
+      if (!isNaN(idx)) checkerExpandedSlots.add(idx);
+    });
+  } else {
+    checkerExpandedSlots.clear();
+  }
+  renderCheckerDashboard();
+}
+
+function quickInspectRoom(event, cardKey, initialStatus) {
+  if (event) event.stopPropagation();
+  const entry = checkerCardLookup[cardKey];
+  if (!entry) return;
+  if (!entry.timing.isOpen) {
+    handleCheckerRoomClick(cardKey);
+    return;
+  }
+  openCheckerInspectModal(entry.card, initialStatus || 'TAKEN');
+}
+
+function renderCheckerDashboard() {
+  if (!currentChecker) return;
+  const slotsContainer = document.getElementById('slotsContainer');
+  const bannerEl = document.getElementById('checkerWorkspaceBanner');
+  const filtersBarEl = document.getElementById('checkerQuickFiltersBar');
+  if (!slotsContainer) return;
+
+  const assignedFloor = currentChecker.assignedFloor || 'Third Floor';
+  const canSwitchFloor = isAllFloorsWeb(assignedFloor);
+  const activeTargetFloor = canSwitchFloor ? (checkerFloorSelection || 'ALL') : assignedFloor;
+
+  const dayName = getDayOfWeek(selectedDate);
+  const floorDayEntries = masterTimetableEntries.filter(e => {
+    const dayMatches = (e.day || '').toLowerCase() === dayName.toLowerCase() ||
+      (dayName.length >= 3 && (e.day || '').toLowerCase().startsWith(dayName.substring(0, 3).toLowerCase()));
+    const floorMatches = matchesFloorWeb(e.floor, activeTargetFloor, e.roomNo);
+    return dayMatches && floorMatches;
+  });
+
+  const effectiveSlots = getEffectiveSlotsForDay(floorDayEntries);
+  checkerCardLookup = {};
+
+  let totalExpected = 0;
+  let totalTaken = 0;
+  let totalNotTaken = 0;
+  let liveRoomsTotal = 0;
+  let liveSlotCount = 0;
+
+  // Auto-open currently LIVE slot(s) on initial render
+  if (checkerExpandedSlots.size === 0) {
+    let anyLive = false;
+    effectiveSlots.forEach(slot => {
+      const ts = getSlotTimingStatusWeb(slot.start, slot.end, selectedDate);
+      if (ts.isOpen) {
+        checkerExpandedSlots.add(slot.index);
+        anyLive = true;
+      }
+    });
+    if (!anyLive && effectiveSlots.length > 0) {
+      checkerExpandedSlots.add(effectiveSlots[0].index);
+    }
+  }
+
+  // Pass 1: Build enriched slot structures with live/status telemetry
+  const builtSlots = effectiveSlots.map(slot => {
+    const timing = getSlotTimingStatusWeb(slot.start, slot.end, selectedDate);
+    if (timing.isOpen) liveSlotCount++;
+
+    const slotEntries = floorDayEntries.filter(e => isEntryInExactSlot(e.timeSlot, slot.start));
+    const grouped = {};
+    slotEntries.forEach(e => {
+      const roomKey = (e.roomNo || '').trim().toLowerCase();
+      const classKey = (e.classDiv || '').trim().toLowerCase();
+      const subjectKey = (e.subject || '').trim().toLowerCase();
+      const key = `${roomKey}_${classKey}_${subjectKey}`;
+      if (!grouped[key]) {
+        grouped[key] = {
+          roomNo: e.roomNo,
+          floor: e.floor,
+          classDiv: e.classDiv,
+          subject: e.subject,
+          teachers: [(e.teacherName || '').trim()].filter(Boolean),
+          teacherName: (e.teacherName || '').trim(),
+          lectureType: normalizeLectureType(e.lectureType || e.type, e),
+          timeSlot: `${slot.start} - ${slot.end}`,
+          slotStart: slot.start,
+          slotEnd: slot.end,
+          slotTitle: slot.title,
+          slotIndex: slot.index
+        };
+      } else if (e.teacherName && !grouped[key].teachers.includes(e.teacherName.trim())) {
+        grouped[key].teachers.push(e.teacherName.trim());
+        grouped[key].teacherName = grouped[key].teachers.join(' / ');
+      }
+    });
+
+    const roomCards = Object.values(grouped).sort((a, b) =>
+      a.roomNo.localeCompare(b.roomNo, undefined, { numeric: true })
+    );
+
+    const usedCheckIds = new Set();
+    let slotCheckedCount = 0;
+
+    const enrichedCards = roomCards.map((card, cIdx) => {
+      const matchedCheck = allChecks.find(c =>
+        (c.id ? !usedCheckIds.has(c.id) : true) &&
+        isRoomMatching(c.classRoom, card.roomNo) &&
+        isCheckInExactSlot(c.lectureSlotId, c.startTime, slot.start, slot.index) &&
+        isClassMatching(c.className, card.classDiv)
+      );
+
+      let status = 'PENDING';
+      let checkBy = '';
+      let remark = '';
+      if (matchedCheck) {
+        if (matchedCheck.id) usedCheckIds.add(matchedCheck.id);
+        status = (matchedCheck.status || (matchedCheck.checkStatus === 1 ? 'NOT_TAKEN' : 'TAKEN')).toUpperCase();
+        checkBy = matchedCheck.checkedBy || '';
+        remark = matchedCheck.checkerRemark || '';
+      }
+
+      if (status === 'TAKEN') { totalTaken++; slotCheckedCount++; }
+      else if (status === 'NOT_TAKEN') { totalNotTaken++; slotCheckedCount++; }
+      if (timing.isOpen) liveRoomsTotal++;
+
+      const cardKey = `${slot.index}_${cIdx}`;
+      checkerCardLookup[cardKey] = { card, matchedCheck, status, timing };
+
+      return { card, matchedCheck, status, checkBy, remark, cardKey };
+    });
+
+    totalExpected += roomCards.length;
+    return { slot, timing, enrichedCards, slotCheckedCount, totalInSlot: roomCards.length };
+  });
+
+  const totalChecked = totalTaken + totalNotTaken;
+  const totalPending = Math.max(0, totalExpected - totalChecked);
+  const completionPct = totalExpected > 0 ? Math.round((totalChecked / totalExpected) * 100) : 0;
+
+  // Render Hero Banner (Positioned at top above KPI cards)
+  if (bannerEl) {
+    bannerEl.style.display = 'flex';
+    const livePillHtml = liveSlotCount > 0
+      ? `<div class="checker-banner-live-pill"><span class="pulse-dot-sm"></span><span>${liveSlotCount} Slot Live Now</span></div>`
+      : `<div class="checker-banner-floor-pill" style="opacity:0.9;"><i class="fas fa-clock"></i><span>No Live Slot Right Now</span></div>`;
+
+    bannerEl.innerHTML = `
+      <div class="checker-banner-left">
+        <div class="checker-emoji-avatar">🧑‍💼</div>
+        <div>
+          <div style="font-size: 18px; font-weight: 800; letter-spacing: -0.01em;">Hello, ${escapeHtmlStr(currentChecker.name || 'Floor Inspector')} 👋</div>
+          <div class="checker-banner-pills">
+            <div class="checker-banner-floor-pill">
+              <i class="fas fa-layer-group"></i>
+              <span>Assigned Floor: ${escapeHtmlStr(assignedFloor)}</span>
+            </div>
+            ${livePillHtml}
+          </div>
+        </div>
+      </div>
+      <div class="checker-banner-right">
+        <div class="checker-banner-progress-box">
+          <div class="checker-banner-progress-top">
+            <span><i class="fas fa-tasks"></i> Daily Progress</span>
+            <span>${completionPct}% • ${totalChecked}/${totalExpected}</span>
+          </div>
+          <div class="checker-banner-progress-track">
+            <div class="checker-banner-progress-fill" style="width: ${completionPct}%;"></div>
+          </div>
+        </div>
+        ${canSwitchFloor ? `
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 12px; font-weight: 700; opacity: 0.9;">View Floor:</span>
+            <select class="input-field" style="height: 38px; width: auto; padding: 0 28px 0 12px; font-size: 12.5px; font-weight: 700; border-radius: 10px; color: #0F172A;" onchange="onCheckerFloorSwitch(this.value)">
+              <option value="ALL" ${activeTargetFloor === 'ALL' ? 'selected' : ''}>All Floors</option>
+              <option value="Ground Floor (Labs & W/S)" ${canonicalFloorNameWeb(activeTargetFloor) === 'Ground Floor (Labs & W/S)' ? 'selected' : ''}>Ground Floor (Labs & W/S)</option>
+              <option value="First Floor" ${canonicalFloorNameWeb(activeTargetFloor) === 'First Floor' ? 'selected' : ''}>First Floor</option>
+              <option value="Second Floor" ${canonicalFloorNameWeb(activeTargetFloor) === 'Second Floor' ? 'selected' : ''}>Second Floor</option>
+              <option value="Third Floor" ${canonicalFloorNameWeb(activeTargetFloor) === 'Third Floor' ? 'selected' : ''}>Third Floor</option>
+              <option value="Fourth Floor" ${canonicalFloorNameWeb(activeTargetFloor) === 'Fourth Floor' ? 'selected' : ''}>Fourth Floor</option>
+            </select>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  // Render Quick Filter & Search Bar
+  const allExpanded = effectiveSlots.length > 0 && effectiveSlots.every(s => checkerExpandedSlots.has(s.index));
+  if (filtersBarEl) {
+    filtersBarEl.style.display = 'flex';
+    filtersBarEl.innerHTML = `
+      <div class="checker-filter-pills">
+        <button type="button" class="checker-filter-pill ${checkerStatusFilter === 'ALL' ? 'active' : ''}" onclick="setCheckerStatusFilter('ALL')">
+          <i class="fas fa-th-large"></i> All <span class="pill-count">${totalExpected}</span>
+        </button>
+        <button type="button" class="checker-filter-pill live-pill ${checkerStatusFilter === 'LIVE' ? 'active' : ''}" onclick="setCheckerStatusFilter('LIVE')">
+          <i class="fas fa-broadcast-tower"></i> Live Now <span class="pill-count">${liveRoomsTotal}</span>
+        </button>
+        <button type="button" class="checker-filter-pill pending-pill ${checkerStatusFilter === 'PENDING' ? 'active' : ''}" onclick="setCheckerStatusFilter('PENDING')">
+          <i class="fas fa-hourglass-half"></i> Pending <span class="pill-count">${totalPending}</span>
+        </button>
+        <button type="button" class="checker-filter-pill taken-pill ${checkerStatusFilter === 'TAKEN' ? 'active' : ''}" onclick="setCheckerStatusFilter('TAKEN')">
+          <i class="fas fa-check-circle"></i> Taken <span class="pill-count">${totalTaken}</span>
+        </button>
+        <button type="button" class="checker-filter-pill not-taken-pill ${checkerStatusFilter === 'NOT_TAKEN' ? 'active' : ''}" onclick="setCheckerStatusFilter('NOT_TAKEN')">
+          <i class="fas fa-times-circle"></i> Missed <span class="pill-count">${totalNotTaken}</span>
+        </button>
+      </div>
+      <div class="checker-filter-tools">
+        <div class="checker-search-wrap">
+          <i class="fas fa-search"></i>
+          <input type="text" id="checkerSearchInputEl" class="checker-search-input" placeholder="Search room, subject, teacher..." value="${escapeHtmlStr(checkerSearchQuery)}" oninput="onCheckerSearchInput(this.value)">
+        </div>
+        <button type="button" class="checker-expand-btn" onclick="toggleAllCheckerSlots(${!allExpanded})">
+          <i class="fas fa-${allExpanded ? 'compress-alt' : 'expand-alt'}"></i>
+          <span>${allExpanded ? 'Collapse All' : 'Expand All'}</span>
+        </button>
+      </div>
+    `;
+  }
+
+  // Sort slots so LIVE slots always appear at the very top, followed by Upcoming, then Expired
+  const qLower = (checkerSearchQuery || '').trim().toLowerCase();
+  const hasFilterOrSearch = checkerStatusFilter !== 'ALL' || qLower.length > 0;
+
+  const prioritizedSlots = [...builtSlots].sort((a, b) => {
+    const rank = item => item.timing.isOpen ? 0 : (item.timing.isUpcoming ? 1 : 2);
+    const diff = rank(a) - rank(b);
+    return diff !== 0 ? diff : a.slot.index - b.slot.index;
+  });
+
+  let renderedCount = 0;
+  let lastBucket = null;
+
+  const slotsHtml = prioritizedSlots.map(item => {
+    const { slot, timing, enrichedCards, slotCheckedCount, totalInSlot } = item;
+
+    if (checkerStatusFilter === 'LIVE' && !timing.isOpen) return '';
+
+    const visibleCards = enrichedCards.filter(({ card, status }) => {
+      if (checkerStatusFilter === 'TAKEN' && status !== 'TAKEN') return false;
+      if (checkerStatusFilter === 'NOT_TAKEN' && status !== 'NOT_TAKEN') return false;
+      if (checkerStatusFilter === 'PENDING' && status !== 'PENDING') return false;
+      if (qLower) {
+        const hay = `${card.roomNo} ${card.subject} ${card.classDiv} ${card.teacherName}`.toLowerCase();
+        if (!hay.includes(qLower)) return false;
+      }
+      return true;
+    });
+
+    if (hasFilterOrSearch && visibleCards.length === 0) return '';
+
+    const currentBucket = timing.isOpen ? 'LIVE' : (timing.isUpcoming ? 'UPCOMING' : 'EXPIRED');
+    let sectionHeaderHtml = '';
+    if (currentBucket !== lastBucket) {
+      lastBucket = currentBucket;
+      if (currentBucket === 'LIVE') {
+        sectionHeaderHtml = `<div class="checker-section-label" style="color:#059669;"><span class="pulse-dot-sm"></span> Active Inspection Slot</div>`;
+      } else if (currentBucket === 'UPCOMING') {
+        sectionHeaderHtml = `<div class="checker-section-label"><i class="fas fa-clock"></i> Upcoming Slots</div>`;
+      } else {
+        sectionHeaderHtml = `<div class="checker-section-label"><i class="fas fa-history"></i> Earlier Slots Today</div>`;
+      }
+    }
+
+    const cardsHtml = visibleCards.map(({ card, status, checkBy, remark, cardKey }) => {
+      const isPr = normalizeLectureType(card.lectureType, card) === 'PR';
+      const isChecked = status === 'TAKEN' || status === 'NOT_TAKEN';
+      const cardStatusClass = status === 'TAKEN'
+        ? 'status-taken'
+        : (status === 'NOT_TAKEN' ? 'status-not-taken' : (!timing.isOpen ? 'status-locked' : ''));
+
+      const statusPillHtml = isChecked
+        ? `<span class="pill-badge ${status === 'TAKEN' ? 'taken' : 'not-taken'}">${status === 'TAKEN' ? '✓ TAKEN' : '✕ NOT TAKEN'} 🔒</span>`
+        : (timing.isOpen
+          ? `<span class="pill-badge pending">⏳ READY TO CHECK</span>`
+          : (timing.isUpcoming
+            ? `<span class="pill-badge" style="background:#F1F5F9;color:#64748B;border:1px solid #CBD5E1;">🔒 LOCKED</span>`
+            : `<span class="pill-badge not-taken">⏰ EXPIRED</span>`));
+
+      const quickActionsHtml = (!isChecked && timing.isOpen) ? `
+        <div class="checker-card-actions">
+          <button type="button" class="checker-quick-btn taken" onclick="quickInspectRoom(event, '${cardKey}', 'TAKEN')">
+            <i class="fas fa-check"></i> Mark Taken
+          </button>
+          <button type="button" class="checker-quick-btn not-taken" onclick="quickInspectRoom(event, '${cardKey}', 'NOT_TAKEN')">
+            <i class="fas fa-times"></i> Missed
+          </button>
+        </div>
+      ` : '';
+
+      return `
+        <div class="room-card checker-room-card ${cardStatusClass}" onclick="handleCheckerRoomClick('${cardKey}')">
+          <div class="room-card-top">
+            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+              <span class="room-badge">${escapeHtmlStr(card.roomNo)}</span>
+              <span class="type-badge ${isPr ? 'pr' : 'th'}">${isPr ? 'PR • Practical' : 'TH'}</span>
+            </div>
+            ${statusPillHtml}
+          </div>
+          <div class="room-card-main">
+            <div class="subject-class-line">
+              <span>📖 ${escapeHtmlStr(card.subject)}</span>
+              <span style="font-size: 12px; color: var(--text-secondary); font-weight: 600;">(${escapeHtmlStr(card.classDiv)})</span>
+            </div>
+            <div class="teacher-line">
+              <i class="fas fa-chalkboard-teacher" style="color: var(--primary-light);"></i>
+              <span>${escapeHtmlStr((card.teacherName || 'N/A').toUpperCase())}</span>
+            </div>
+            ${checkBy ? `
+              <div class="checker-line">
+                <i class="fas fa-user-check" style="color: var(--success);"></i>
+                <span>Checked by: <b>${escapeHtmlStr(checkBy)}</b></span>
+              </div>
+            ` : ''}
+            ${remark ? `
+              <div style="margin-top: 4px;">
+                <span class="remark-tag"><i class="fas fa-comment-alt"></i> ${escapeHtmlStr(remark)}</span>
+              </div>
+            ` : ''}
+          </div>
+          ${quickActionsHtml}
+        </div>
+      `;
+    }).join('');
+
+    renderedCount += visibleCards.length;
+    const isExpanded = hasFilterOrSearch ? true : checkerExpandedSlots.has(slot.index);
+    const slotPct = totalInSlot > 0 ? Math.round((slotCheckedCount / totalInSlot) * 100) : 0;
+
+    const statusBadge = timing.isOpen
+      ? `<span class="checker-live-badge"><span class="pulse-dot-sm"></span> LIVE NOW</span>`
+      : (timing.isUpcoming
+        ? `<span class="checker-upcoming-badge">🔒 ${timing.label}</span>`
+        : `<span class="checker-expired-badge">⏰ ${timing.label}</span>`);
+
+    return `
+      ${sectionHeaderHtml}
+      <div class="checker-slot-card ${timing.isOpen ? 'live' : (timing.isUpcoming ? 'upcoming' : 'expired')}" data-slot-index="${slot.index}">
+        <div class="checker-slot-header" onclick="toggleCheckerSlot(${slot.index})">
+          <div class="slot-title-area">
+            <span class="slot-index-badge">Slot ${slot.index}</span>
+            <div>
+              <div class="slot-time-text">${escapeHtmlStr(slot.title)}</div>
+              <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 600;">
+                ${totalInSlot} Scheduled on ${escapeHtmlStr(activeTargetFloor === 'ALL' ? 'All Floors' : activeTargetFloor)}
+                ${hasFilterOrSearch ? ` • <b>${visibleCards.length} matching</b>` : ''}
+              </div>
+            </div>
+          </div>
+          <div class="checker-slot-right">
+            ${statusBadge}
+            <div class="checker-slot-mini-progress">
+              <span style="font-size: 11px; font-weight: 800; color: #334155;">${slotCheckedCount}/${totalInSlot} Checked</span>
+              <div class="checker-slot-mini-track">
+                <div class="checker-slot-mini-fill" style="width: ${slotPct}%;"></div>
+              </div>
+            </div>
+            <i class="fas fa-chevron-${isExpanded ? 'up' : 'down'}" style="color: var(--text-muted); margin-left: 2px;"></i>
+          </div>
+        </div>
+        ${isExpanded ? `
+          <div class="checker-slot-body">
+            ${visibleCards.length > 0 ? `
+              <div class="room-cards-grid" style="margin-top: 14px;">
+                ${cardsHtml}
+              </div>
+            ` : `
+              <div style="text-align: center; padding: 24px; color: var(--text-muted); font-size: 13px;">
+                No lectures scheduled on ${escapeHtmlStr(activeTargetFloor === 'ALL' ? 'this day' : activeTargetFloor)} for Slot ${slot.index}.
+              </div>
+            `}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }).join('');
+
+  if (totalExpected === 0) {
+    slotsContainer.innerHTML = `
+      <div style="text-align: center; padding: 48px 20px; background: #FFFFFF; border: 1px solid var(--border-color); border-radius: 16px;">
+        <div style="font-size: 40px; margin-bottom: 10px;">🌴</div>
+        <h3 style="font-size: 17px; font-weight: 800;">No Scheduled Lectures (${escapeHtmlStr(dayName)})</h3>
+        <p style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">No lectures scheduled on ${escapeHtmlStr(activeTargetFloor)} for ${escapeHtmlStr(selectedDate)}.</p>
+      </div>
+    `;
+  } else if (renderedCount === 0) {
+    slotsContainer.innerHTML = `
+      <div style="text-align: center; padding: 44px 20px; background: #FFFFFF; border: 1px solid var(--border-color); border-radius: 16px;">
+        <div style="font-size: 36px; margin-bottom: 10px;">🔍</div>
+        <h3 style="font-size: 16px; font-weight: 800;">No Matching Lectures Found</h3>
+        <p style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">Try clearing your search or switching the status filter above.</p>
+        <button type="button" class="btn-primary" style="margin-top: 14px; padding: 8px 18px; font-size: 12.5px;" onclick="checkerSearchQuery=''; setCheckerStatusFilter('ALL');">Show All Lectures</button>
+      </div>
+    `;
+  } else {
+    slotsContainer.innerHTML = slotsHtml;
+  }
+
+  // Update Summary KPI Cards for Checker's Floor
+  document.getElementById('statTotalExpected').textContent = totalExpected;
+  document.getElementById('statTotalTaken').textContent = totalTaken;
+  document.getElementById('statTotalNotTaken').textContent = totalNotTaken;
+  document.getElementById('statTotalPending').textContent = totalPending;
+
+  const takenPct = totalExpected > 0 ? Math.round((totalTaken / totalExpected) * 100) : 0;
+  const notTakenPct = totalExpected > 0 ? Math.round((totalNotTaken / totalExpected) * 100) : 0;
+  const pendingPct = totalExpected > 0 ? Math.round((totalPending / totalExpected) * 100) : 0;
+
+  document.getElementById('pctTaken').textContent = `${takenPct}% completed`;
+  document.getElementById('pctNotTaken').textContent = `${notTakenPct}% missed`;
+  document.getElementById('pctPending').textContent = `${pendingPct}% remaining`;
+
+  document.getElementById('barTaken').style.width = `${takenPct}%`;
+  document.getElementById('barNotTaken').style.width = `${notTakenPct}%`;
+  document.getElementById('barPending').style.width = `${pendingPct}%`;
+
+  updateStatCardActiveStates(checkerStatusFilter);
+}
+
+function onCheckerFloorSwitch(val) {
+  checkerFloorSelection = val || 'ALL';
+  renderCheckerDashboard();
+}
+
+function toggleCheckerSlot(slotIndex) {
+  if (checkerExpandedSlots.has(slotIndex)) {
+    checkerExpandedSlots.delete(slotIndex);
+  } else {
+    checkerExpandedSlots.add(slotIndex);
+  }
+  renderCheckerDashboard();
+}
+
+function handleCheckerRoomClick(cardKey) {
+  const entry = checkerCardLookup[cardKey];
+  if (!entry) return;
+  const { card, matchedCheck, status, timing } = entry;
+
+  if (matchedCheck && (status === 'TAKEN' || status === 'NOT_TAKEN')) {
+    const timeStr = matchedCheck.updatedAt ? new Date(matchedCheck.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    alert(
+      `Inspection Completed (Locked)\n\n` +
+      `Room: ${card.roomNo}\n` +
+      `Time: ${card.timeSlot}\n` +
+      `Subject: ${matchedCheck.subject || card.subject} (${matchedCheck.className || card.classDiv})\n` +
+      `Teacher: ${matchedCheck.lecturerName || card.teacherName}\n` +
+      `Status: ${status}\n` +
+      `Checked By: ${matchedCheck.checkedBy || 'Inspector'}${timeStr ? ` at ${timeStr}` : ''}` +
+      (matchedCheck.checkerRemark ? `\nRemark: ${matchedCheck.checkerRemark}` : '')
+    );
+    return;
+  }
+
+  if (!timing.isOpen) {
+    alert(
+      timing.isUpcoming
+        ? `This slot has not started yet (${timing.label}).\nYou can inspect and mark rooms when the slot is LIVE.`
+        : `This slot has expired (${timing.label}) and is locked for Floor Inspectors.`
+    );
+    return;
+  }
+
+  openCheckerInspectModal(card);
+}
+
+function openCheckerInspectModal(card, initialStatus = 'TAKEN') {
+  pendingInspectCard = card;
+  const isPr = normalizeLectureType(card.lectureType, card) === 'PR';
+
+  document.getElementById('inspectRoomTitle').textContent = `Room ${card.roomNo}`;
+  const typePill = document.getElementById('inspectTypePill');
+  if (typePill) typePill.textContent = isPr ? 'PR • Practical' : 'TH • Theory';
+  document.getElementById('inspectSlotSubtitle').textContent = card.slotTitle || card.timeSlot;
+  document.getElementById('inspectClassDisplay').textContent = card.classDiv || 'N/A';
+  document.getElementById('inspectFloorDisplay').textContent = card.floor || (currentChecker ? currentChecker.assignedFloor : '');
+  document.getElementById('inspectSubjectInput').value = (card.subject || '').toUpperCase();
+  document.getElementById('inspectTeacherInput').value = (card.teacherName || '').toUpperCase();
+  document.getElementById('inspectRemarkInput').value = '';
+  selectInspectStatus(initialStatus === 'NOT_TAKEN' ? 'NOT_TAKEN' : 'TAKEN');
+
+  const modal = document.getElementById('checkerInspectModal');
+  if (modal) modal.classList.add('active');
+}
+
+function closeCheckerInspectModal() {
+  const modal = document.getElementById('checkerInspectModal');
+  if (modal) modal.classList.remove('active');
+  pendingInspectCard = null;
+}
+
+function selectInspectStatus(status) {
+  selectedInspectStatus = status === 'NOT_TAKEN' ? 'NOT_TAKEN' : 'TAKEN';
+  const btnT = document.getElementById('btnMarkTaken');
+  const btnN = document.getElementById('btnMarkNotTaken');
+  if (btnT) btnT.classList.toggle('active', selectedInspectStatus === 'TAKEN');
+  if (btnN) btnN.classList.toggle('active', selectedInspectStatus === 'NOT_TAKEN');
+}
+
+function setInspectRemark(text) {
+  const inp = document.getElementById('inspectRemarkInput');
+  if (inp) inp.value = text;
+}
+
+async function submitCheckerInspection(e) {
+  e.preventDefault();
+  if (!pendingInspectCard || !currentChecker) return;
+
+  const btn = document.getElementById('btnSubmitInspection');
+  const oldHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Saving...';
+  }
+
+  const card = pendingInspectCard;
+  const subject = document.getElementById('inspectSubjectInput').value.trim().toUpperCase();
+  const lecturerName = document.getElementById('inspectTeacherInput').value.trim().toUpperCase();
+  const checkerRemark = document.getElementById('inspectRemarkInput').value.trim();
+
+  const cleanRoom = (card.roomNo || '').replace(/\s+/g, '').replace(/[\/\-]/g, '_');
+  const cleanClass = (card.classDiv || '').replace(/\s+/g, '').replace(/[\/\-]/g, '_');
+  const cleanTime = (card.slotStart || '').replace(/\s+/g, '').replace(/[:.]/g, '_');
+  const docId = `${selectedDate}_${cleanTime}_${cleanRoom}_${cleanClass}`;
+  const now = Date.now();
+
+  const payload = {
+    id: docId,
+    date: selectedDate,
+    lectureSlotId: card.slotTitle || card.timeSlot,
+    startTime: card.slotStart,
+    endTime: card.slotEnd,
+    className: card.classDiv,
+    classRoom: card.roomNo,
+    subject,
+    lecturerName,
+    status: selectedInspectStatus,
+    checkStatus: selectedInspectStatus === 'NOT_TAKEN' ? 1 : 0,
+    checkedBy: currentChecker.name || 'Floor Inspector',
+    checkedByUid: currentChecker.id || currentChecker.email || '',
+    checkerRemark,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  try {
+    await db.collection('lecture_checks').doc(docId).set(payload);
+    allChecks = allChecks.filter(c => c.id !== docId).concat([payload]);
+    closeCheckerInspectModal();
+    renderCheckerDashboard();
+    showLiveToast('Inspection Saved', `Room ${card.roomNo} marked as ${selectedInspectStatus === 'TAKEN' ? 'TAKEN' : 'NOT TAKEN'}.`, selectedInspectStatus === 'TAKEN' ? 'success' : 'danger');
+  } catch (err) {
+    console.error('Save check error:', err);
+    alert('Error saving inspection to Firebase: ' + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = oldHtml;
+    }
+  }
+}
+
+function renderCheckerProfile() {
+  const container = document.getElementById('checkerProfileContainer');
+  if (!container || !currentChecker) return;
+
+  container.innerHTML = `
+    <div class="checker-profile-card">
+      <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--border-color);">
+        <div class="checker-emoji-avatar" style="background: #EFF6FF; border-color: #BFDBFE; width: 62px; height: 62px; font-size: 32px;">🧑‍💼</div>
+        <div>
+          <h3 style="font-size: 19px; font-weight: 800; margin: 0;">${escapeHtmlStr(currentChecker.name || 'Floor Inspector')}</h3>
+          <p style="font-size: 13px; color: var(--text-muted); margin: 3px 0 6px;">${escapeHtmlStr(currentChecker.email || '')}</p>
+          <span class="results-badge" style="font-size: 12px; padding: 4px 10px;"><i class="fas fa-layer-group"></i> ${escapeHtmlStr(currentChecker.assignedFloor || 'Third Floor')}</span>
+        </div>
+      </div>
+
+      <div style="display: grid; gap: 10px; font-size: 13.5px; margin-bottom: 22px; background: #F8FAFC; padding: 14px; border-radius: 12px; border: 1px solid var(--border-color);">
+        <div><i class="fas fa-phone-alt" style="color: var(--success); width: 20px;"></i> <b>Mobile:</b> ${escapeHtmlStr(currentChecker.mobileNo || 'N/A')}</div>
+        <div><i class="fas fa-user-tag" style="color: var(--primary-light); width: 20px;"></i> <b>Role:</b> Floor Inspector (Checker)</div>
+      </div>
+
+      <form onsubmit="updateCheckerWebPassword(event)">
+        <h4 style="font-size: 14px; font-weight: 800; margin-bottom: 10px;"><i class="fas fa-key text-primary"></i> Update Login Password</h4>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+          <input type="text" id="checkerNewPassInput" class="input-field" style="flex: 1; min-width: 200px;" placeholder="Enter new password (min 4 chars)" required minlength="4">
+          <button type="submit" id="btnUpdateCheckerPass" class="btn-primary" style="height: 44px; padding: 0 20px;">
+            <i class="fas fa-save"></i> Update Password
+          </button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+async function updateCheckerWebPassword(e) {
+  e.preventDefault();
+  if (!currentChecker) return;
+  const newPass = (document.getElementById('checkerNewPassInput').value || '').trim();
+  if (newPass.length < 4) {
+    alert('Password must be at least 4 characters.');
+    return;
+  }
+
+  const docId = currentChecker.docId || currentChecker.id || currentChecker.email;
+  try {
+    await db.collection('checkers').doc(docId).update({ password: newPass, updatedAt: Date.now() });
+    currentChecker.password = newPass;
+    localStorage.setItem('bvit_checker_session', JSON.stringify(currentChecker));
+    document.getElementById('checkerNewPassInput').value = '';
+    showLiveToast('Password Updated', 'Your login password has been updated in Firebase.', 'success');
+  } catch (err) {
+    alert('Error updating password: ' + err.message);
+  }
+}
+
+/* ==========================================================================
    5. OFFICIAL INSPECTION REPORTS & CSV / PRINT EXPORT
    ========================================================================== */
 let currentFilteredReports = [];
+
+function cleanName(n) {
+  return (n || '').toLowerCase().replace(/mrs\.|mr\.|dr\.|prof\./g, '').replace(/[^a-z0-9]/g, ' ').trim();
+}
+
+function isTeacherMatching(t1, t2) {
+  if (!t1 || !t2) return false;
+  const c1 = cleanName(t1);
+  const c2 = cleanName(t2);
+  if (c1 === c2) return true;
+  const p1 = c1.split(' ').filter(x => x.length > 2);
+  const p2 = c2.split(' ').filter(x => x.length > 2);
+  return p1.some(w => p2.includes(w));
+}
+
+function getPendingLecturesForDate(targetDate, existingChecks) {
+  if (!masterTimetableEntries || masterTimetableEntries.length === 0) return [];
+  const dayName = getDayOfWeek(targetDate);
+  const dayFilteredEntries = masterTimetableEntries.filter(e => {
+    return e.day.toLowerCase() === dayName.toLowerCase() ||
+      (dayName.length >= 3 && e.day.toLowerCase().startsWith(dayName.substring(0, 3).toLowerCase()));
+  });
+
+  const totalTaken = existingChecks.filter(c => (c.status || '').toUpperCase() === 'TAKEN').length;
+  const totalNotTaken = existingChecks.filter(c => (c.status || '').toUpperCase() === 'NOT_TAKEN').length;
+  const totalChecked = totalTaken + totalNotTaken;
+
+  const allRoomCards = [];
+  const effectiveSlots = getEffectiveSlotsForDay(dayFilteredEntries);
+  effectiveSlots.forEach(slot => {
+    const slotEntries = dayFilteredEntries.filter(e => isEntryInExactSlot(e.timeSlot, slot.start));
+    const grouped = {};
+    slotEntries.forEach(e => {
+      const roomKey = (e.roomNo || '').trim().toLowerCase();
+      const classKey = (e.classDiv || '').trim().toLowerCase();
+      const subjectKey = (e.subject || '').trim().toLowerCase();
+      const key = `${roomKey}_${classKey}_${subjectKey}`;
+      if (!grouped[key]) {
+        grouped[key] = {
+          roomNo: e.roomNo,
+          floor: e.floor,
+          classDiv: e.classDiv,
+          subject: e.subject,
+          teachers: [e.teacherName.trim()].filter(Boolean),
+          teacherName: e.teacherName.trim(),
+          lectureType: normalizeLectureType(e.lectureType || e.type, e),
+          timeSlot: `${slot.start} - ${slot.end}`,
+          slotStart: slot.start,
+          slotEnd: slot.end,
+          slotIndex: slot.index
+        };
+      } else {
+        if (e.teacherName && !grouped[key].teachers.includes(e.teacherName.trim())) {
+          grouped[key].teachers.push(e.teacherName.trim());
+          grouped[key].teacherName = grouped[key].teachers.join(' / ');
+        }
+      }
+    });
+    Object.values(grouped).forEach(card => allRoomCards.push(card));
+  });
+
+  const totalExpected = allRoomCards.length;
+  const targetPendingCount = Math.max(0, totalExpected - totalChecked);
+
+  if (targetPendingCount === 0) return [];
+
+  const usedCheckIds = new Set();
+  const pendingCandidates = [];
+
+  allRoomCards.forEach(card => {
+    const matchedCheck = existingChecks.find(c =>
+      !usedCheckIds.has(c.id) &&
+      isRoomMatching(c.classRoom, card.roomNo) &&
+      isCheckInExactSlot(c.lectureSlotId, c.startTime, card.slotStart, card.slotIndex) &&
+      isClassMatching(c.className, card.classDiv) &&
+      ((c.subject || '').toUpperCase().includes(card.subject.toUpperCase()) || (card.subject || '').toUpperCase().includes((c.subject || '').toUpperCase()) || !c.subject)
+    ) || existingChecks.find(c =>
+      !usedCheckIds.has(c.id) &&
+      isRoomMatching(c.classRoom, card.roomNo) &&
+      isCheckInExactSlot(c.lectureSlotId, c.startTime, card.slotStart, card.slotIndex) &&
+      isClassMatching(c.className, card.classDiv)
+    ) || existingChecks.find(c =>
+      !usedCheckIds.has(c.id) &&
+      isRoomMatching(c.classRoom, card.roomNo) &&
+      isCheckInExactSlot(c.lectureSlotId, c.startTime, card.slotStart, card.slotIndex)
+    ) || existingChecks.find(c => {
+      if (usedCheckIds.has(c.id)) return false;
+      if (!isCheckInExactSlot(c.lectureSlotId, c.startTime, card.slotStart, card.slotIndex)) return false;
+      const cr = (c.classRoom || '').toUpperCase();
+      const tr = (card.roomNo || '').toUpperCase();
+      const isAlias = (cr.includes('CNC') && tr.includes('325')) ||
+        (tr.includes('CNC') && cr.includes('325')) ||
+        (cr.includes('DRAWING') && tr.includes('DRAWING')) ||
+        (cr.includes('335') && tr.includes('335')) ||
+        ((cr.includes('PHYSIC') || cr.includes('SOM')) && (tr.includes('PHYSIC') || tr.includes('SOM')));
+      return isAlias && (isClassMatching(c.className, card.classDiv) || isTeacherMatching(c.lecturerName, card.teacherName));
+    }) || existingChecks.find(c =>
+      !usedCheckIds.has(c.id) &&
+      isCheckInExactSlot(c.lectureSlotId, c.startTime, card.slotStart, card.slotIndex) &&
+      isTeacherMatching(c.lecturerName, card.teacherName) &&
+      (isClassMatching(c.className, card.classDiv) || (c.subject && card.subject && c.subject.toUpperCase() === card.subject.toUpperCase()))
+    );
+
+    if (matchedCheck) {
+      if (matchedCheck.id) usedCheckIds.add(matchedCheck.id);
+    } else {
+      pendingCandidates.push({
+        id: `pending_${targetDate}_${card.roomNo}_${card.slotIndex}_${card.classDiv}_${card.subject}`,
+        date: targetDate,
+        classRoom: card.roomNo,
+        className: card.classDiv,
+        subject: card.subject,
+        lecturerName: card.teacherName,
+        lectureSlotId: `Slot ${card.slotIndex} (${card.slotStart} - ${card.slotEnd})`,
+        startTime: card.slotStart,
+        status: 'PENDING',
+        checkedBy: '—',
+        checkerRemark: 'Pending verification',
+        isVirtualPending: true
+      });
+    }
+  });
+
+  if (pendingCandidates.length > targetPendingCount) {
+    return pendingCandidates.slice(0, targetPendingCount);
+  }
+  return pendingCandidates;
+}
 
 function filterReports() {
   const fromDate = document.getElementById('reportFromDate').value;
@@ -955,10 +2146,42 @@ function filterReports() {
   if (!tbody) return;
 
   const processRecords = (records) => {
+    let combinedRecords = [...records];
+
+    if (statusFilter === 'ALL' || statusFilter === 'PENDING') {
+      const targetDate = fromDate || selectedDate;
+      if (!fromDate || !toDate || fromDate === toDate) {
+        const pendingSlots = getPendingLecturesForDate(targetDate, records);
+        combinedRecords = combinedRecords.concat(pendingSlots);
+      } else {
+        const start = new Date(fromDate);
+        const end = new Date(toDate);
+        if (!isNaN(start) && !isNaN(end)) {
+          const dayDiff = Math.round((end - start) / (1000 * 60 * 60 * 24));
+          if (dayDiff >= 0 && dayDiff <= 7) {
+            let curr = new Date(start);
+            while (curr <= end) {
+              const y = curr.getFullYear();
+              const m = String(curr.getMonth() + 1).padStart(2, '0');
+              const d = String(curr.getDate()).padStart(2, '0');
+              const dStr = `${y}-${m}-${d}`;
+              const dayRecords = records.filter(r => (r.date || selectedDate) === dStr);
+              const pendingSlots = getPendingLecturesForDate(dStr, dayRecords);
+              combinedRecords = combinedRecords.concat(pendingSlots);
+              curr.setDate(curr.getDate() + 1);
+            }
+          } else {
+            const pendingSlots = getPendingLecturesForDate(fromDate, records);
+            combinedRecords = combinedRecords.concat(pendingSlots);
+          }
+        }
+      }
+    }
+
     const fromNorm = (fromDate || '').replace(/[^0-9]/g, '');
     const toNorm = (toDate || '').replace(/[^0-9]/g, '');
 
-    const filtered = records.filter(r => {
+    const filtered = combinedRecords.filter(r => {
       const rDate = r.date || selectedDate;
       const rNorm = rDate.replace(/[^0-9]/g, '');
 
@@ -969,6 +2192,12 @@ function filterReports() {
       }
 
       if (statusFilter !== 'ALL' && (r.status || '').toUpperCase() !== statusFilter.toUpperCase()) return false;
+      if (currentRole === 'CHECKER' && currentChecker) {
+        const myFloor = currentChecker.assignedFloor || '';
+        const matchesMyFloor = matchesFloorWeb(r.floor || '', myFloor, r.classRoom || '');
+        const matchesMe = r.checkedBy && currentChecker.name && r.checkedBy.toLowerCase().includes(currentChecker.name.toLowerCase());
+        if (!matchesMyFloor && !matchesMe) return false;
+      }
       if (checkerFilter !== 'ALL' && (!r.checkedBy || !r.checkedBy.toLowerCase().includes(checkerFilter.toLowerCase()))) return false;
       if (query) {
         const txt = `${r.classRoom} ${r.className} ${r.subject} ${r.lecturerName} ${r.checkedBy} ${r.checkerRemark}`.toLowerCase();
@@ -991,7 +2220,14 @@ function filterReports() {
     }
 
     tbody.innerHTML = filtered.map((r, idx) => {
-      const isNotTaken = (r.status || '').toUpperCase() === 'NOT_TAKEN';
+      const statusUpper = (r.status || '').toUpperCase();
+      const isNotTaken = statusUpper === 'NOT_TAKEN';
+      const isPending = statusUpper === 'PENDING';
+      const badgeClass = isPending ? 'pending' : (isNotTaken ? 'not-taken' : 'taken');
+      const badgeLabel = isPending ? '⏳ PENDING' : (isNotTaken ? '✕ NOT TAKEN' : '✓ TAKEN');
+
+      const isRealDoc = Boolean(r.id) && !r.isVirtualPending && !String(r.id).startsWith('pending_');
+
       return `
         <tr>
           <td style="text-align: center;"><b>${idx + 1}</b></td>
@@ -1002,20 +2238,25 @@ function filterReports() {
           <td>${(r.lecturerName || 'N/A').toUpperCase()}</td>
           <td>${r.lectureSlotId || r.startTime || 'N/A'}</td>
           <td style="text-align: center;">
-            <span class="pill-badge ${isNotTaken ? 'not-taken' : 'taken'}">
-              ${isNotTaken ? '✕ NOT TAKEN' : '✓ TAKEN'}
+            <span class="pill-badge ${badgeClass}">
+              ${badgeLabel}
             </span>
           </td>
-          <td><b>${r.checkedBy || 'Inspector'}</b></td>
-          <td><span style="font-size: 12px; color: var(--text-secondary);">${r.checkerRemark || '-'}</span></td>
+          <td><b>${r.checkedBy || (isPending ? '—' : 'Inspector')}</b></td>
+          <td><span style="font-size: 12px; color: var(--text-secondary);">${r.checkerRemark || (isPending ? 'Pending verification' : '-')}</span></td>
           <td style="text-align: center;">
-            ${isNotTaken ? `
-              <button type="button" class="btn-table-memo" onclick="openMemoModal(${idx})" title="Generate and Print Official Memo">
-                <i class="fas fa-file-invoice"></i> <span>Memo PDF</span>
-              </button>
-            ` : `
-              <span style="color: #94A3B8; font-size: 12px;">—</span>
-            `}
+            <div style="display: inline-flex; gap: 6px; align-items: center; justify-content: center;">
+              ${currentRole === 'ADMIN' && isNotTaken ? `
+                <button type="button" class="btn-table-memo" onclick="openMemoModal(${idx})" title="Generate and Print Official Memo">
+                  <i class="fas fa-file-invoice"></i> <span>Memo</span>
+                </button>
+              ` : ''}
+              ${currentRole === 'ADMIN' && isRealDoc ? `
+                <button type="button" class="btn-table-delete" onclick="deleteSingleReport(${idx})" title="Delete this report from Firebase">
+                  <i class="fas fa-trash-alt"></i> <span>Delete</span>
+                </button>
+              ` : (currentRole !== 'ADMIN' || !isNotTaken ? `<span style="color: #94A3B8; font-size: 12px;">—</span>` : '')}
+            </div>
           </td>
         </tr>
       `;
@@ -1028,7 +2269,7 @@ function filterReports() {
     return;
   }
 
-  tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; padding: 20px;"><i class="fas fa-spinner fa-spin"></i> Loading inspection records...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="11" style="text-align: center; padding: 20px;"><i class="fas fa-spinner fa-spin"></i> Loading inspection records...</td></tr>';
 
   // Efficient targeted date query from IndexedDB Cache / Firestore
   let queryRef = db.collection('lecture_checks');
@@ -1041,7 +2282,7 @@ function filterReports() {
     snapshot.forEach(doc => records.push({ id: doc.id, ...doc.data() }));
     processRecords(records);
   }).catch(err => {
-    tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--danger); padding: 20px;">Error loading records: ${err.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" style="text-align: center; color: var(--danger); padding: 20px;">Error loading records: ${err.message}</td></tr>`;
   });
 }
 
@@ -1090,12 +2331,170 @@ function printReportsPDF() {
 }
 
 /* ==========================================================================
+   DELETE INSPECTION REPORTS FROM FIREBASE (SINGLE & BULK)
+   ========================================================================== */
+function isRealReportRecord(record) {
+  return Boolean(record && record.id && !record.isVirtualPending && !String(record.id).startsWith('pending_'));
+}
+
+function getDeletableFilteredReports() {
+  return (currentFilteredReports || []).filter(isRealReportRecord);
+}
+
+async function deleteSingleReport(recordIndex) {
+  const record = currentFilteredReports[recordIndex];
+  if (!isRealReportRecord(record)) {
+    showLiveToast('Cannot Delete', 'Pending slots are generated from timetable and do not exist in Firebase yet.', 'warning');
+    return;
+  }
+
+  const confirmMsg = `Are you sure you want to permanently DELETE this inspection report from Firebase?\n\n` +
+    `Date: ${record.date || selectedDate}\n` +
+    `Room: ${record.classRoom || 'N/A'}\n` +
+    `Class: ${record.className || 'N/A'}\n` +
+    `Subject: ${record.subject || 'N/A'}\n` +
+    `Teacher: ${record.lecturerName || 'N/A'}\n` +
+    `Status: ${(record.status || '').toUpperCase()}\n\n` +
+    `This will remove it from Firebase Firestore permanently.`;
+
+  if (!confirm(confirmMsg)) return;
+
+  try {
+    await db.collection('lecture_checks').doc(record.id).delete();
+    allChecks = allChecks.filter(c => c.id !== record.id);
+    renderDashboard();
+    filterReports();
+    showLiveToast(
+      'Report Deleted',
+      `Deleted report for Room ${record.classRoom || 'N/A'} (${record.date || selectedDate}) from Firebase!`,
+      'warning'
+    );
+  } catch (err) {
+    console.error('Delete report error:', err);
+    alert('Error deleting report from Firebase: ' + err.message);
+  }
+}
+
+function openDeleteReportsModal() {
+  const deletable = getDeletableFilteredReports();
+  const countSpan = document.getElementById('deleteFilteredReportCount');
+  if (countSpan) countSpan.textContent = deletable.length;
+
+  const filteredRadio = document.querySelector('input[name="deleteReportsScope"][value="filtered"]');
+  const allRadio = document.querySelector('input[name="deleteReportsScope"][value="all"]');
+  if (deletable.length > 0 && filteredRadio) {
+    filteredRadio.checked = true;
+  } else if (allRadio) {
+    allRadio.checked = true;
+  }
+
+  const checkbox = document.getElementById('confirmDeleteReportsCheckbox');
+  if (checkbox) checkbox.checked = false;
+
+  updateDeleteReportsWarning();
+  toggleDeleteReportsConfirmBtn();
+
+  const modal = document.getElementById('deleteReportsModal');
+  if (modal) modal.classList.add('active');
+}
+
+function closeDeleteReportsModal() {
+  const modal = document.getElementById('deleteReportsModal');
+  if (modal) modal.classList.remove('active');
+}
+
+function updateDeleteReportsWarning() {
+  const scopeInput = document.querySelector('input[name="deleteReportsScope"]:checked');
+  const scope = scopeInput ? scopeInput.value : 'filtered';
+  const warnText = document.getElementById('deleteReportsWarningText');
+  if (!warnText) return;
+
+  if (scope === 'all') {
+    warnText.textContent = 'WARNING: This will permanently delete ALL inspection reports in Firebase Firestore (lecture_checks) across every date and floor inspector!';
+  } else {
+    const deletableCount = getDeletableFilteredReports().length;
+    warnText.textContent = deletableCount > 0
+      ? `This will permanently delete ${deletableCount} submitted inspection report(s) matching your current filter from Firebase Firestore.`
+      : 'No submitted Firebase reports match your current filter (Pending slots are not stored in Firebase). Switch to "Delete ALL Reports in Firebase" or adjust filters.';
+  }
+  toggleDeleteReportsConfirmBtn();
+}
+
+function toggleDeleteReportsConfirmBtn() {
+  const checkbox = document.getElementById('confirmDeleteReportsCheckbox');
+  const btn = document.getElementById('btnConfirmDeleteReports');
+  const scopeInput = document.querySelector('input[name="deleteReportsScope"]:checked');
+  const scope = scopeInput ? scopeInput.value : 'filtered';
+  const hasFilteredTargets = scope === 'all' || getDeletableFilteredReports().length > 0;
+
+  if (btn) {
+    btn.disabled = !(checkbox && checkbox.checked && hasFilteredTargets);
+  }
+}
+
+async function confirmDeleteReports() {
+  const btn = document.getElementById('btnConfirmDeleteReports');
+  const oldHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Deleting from Firebase...';
+  }
+
+  try {
+    const scopeInput = document.querySelector('input[name="deleteReportsScope"]:checked');
+    const scope = scopeInput ? scopeInput.value : 'filtered';
+    let deletedCount = 0;
+
+    if (scope === 'all') {
+      const snapshot = await db.collection('lecture_checks').get();
+      const refs = [];
+      snapshot.forEach(doc => refs.push(doc.ref));
+      if (refs.length === 0) {
+        closeDeleteReportsModal();
+        showLiveToast('No Reports Found', 'Firebase lecture_checks collection is already empty.', 'warning');
+        return;
+      }
+      deletedCount = await deleteFirestoreDocRefsInBatches(refs);
+      allChecks = [];
+    } else {
+      const deletable = getDeletableFilteredReports();
+      if (deletable.length === 0) {
+        closeDeleteReportsModal();
+        showLiveToast('Nothing to Delete', 'No submitted Firebase reports matched your current filter.', 'warning');
+        return;
+      }
+      const deletedIds = new Set(deletable.map(r => r.id));
+      const refs = deletable.map(r => db.collection('lecture_checks').doc(r.id));
+      deletedCount = await deleteFirestoreDocRefsInBatches(refs);
+      allChecks = allChecks.filter(c => !deletedIds.has(c.id));
+    }
+
+    closeDeleteReportsModal();
+    renderDashboard();
+    filterReports();
+    showLiveToast(
+      'Reports Deleted',
+      `Successfully deleted ${deletedCount} inspection report(s) from Firebase Firestore!`,
+      'warning'
+    );
+  } catch (err) {
+    console.error('Bulk delete reports error:', err);
+    alert('Error deleting reports from Firebase: ' + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = oldHtml;
+    }
+  }
+}
+
+/* ==========================================================================
    OFFICIAL BHARATI VIDYAPEETH FACULTY INSPECTION MEMO GENERATOR
    ========================================================================== */
 function getDepartmentFromClass(className, subject) {
   const c = (className || '').toUpperCase().trim();
   const s = (subject || '').toUpperCase().trim();
-  
+
   if (c.includes('CM')) return 'CM';
   if (c.includes('IF')) return 'IF';
   if (c.includes('ME')) return 'ME';
@@ -1103,17 +2502,17 @@ function getDepartmentFromClass(className, subject) {
   if (c.includes('EJ') || c.includes('EXTC')) return 'EJ';
   if (c.includes('CE')) return 'CE';
   if (c.includes('AN') || c.includes('AIML')) return 'AN';
-  
+
   if (s.includes('ENG') || s.includes('BMS') || s.includes('PHY') || s.includes('CHE') || s.includes('MATH')) return 'General Science & Humanities';
   if (s.includes('OOP') || s.includes('DSU') || s.includes('DMS') || s.includes('OSY') || s.includes('STE') || s.includes('DAN')) return 'CM';
-  
+
   return 'Engineering';
 }
 
 function formatMemoTime(timeSlotStr, startTimeStr, endTimeStr) {
   let raw = timeSlotStr || `${startTimeStr || ''} - ${endTimeStr || ''}`;
   raw = raw.trim();
-  
+
   const parts = raw.split(/[-–—]|to/i).map(p => p.trim());
   if (parts.length >= 2) {
     let s = parts[0].replace(':', '.').toLowerCase();
@@ -1700,26 +3099,64 @@ function renderCheckersList() {
     return;
   }
 
-  container.innerHTML = checkersList.map(c => `
+  container.innerHTML = checkersList.map((c, idx) => `
     <div class="stat-card" style="border-left: 4px solid var(--primary-light);">
       <div class="stat-top">
-        <div style="display: flex; align-items: center; gap: 10px;">
-          <div class="admin-avatar">${(c.name || 'C').charAt(0)}</div>
-          <div>
-            <h3 style="font-size: 15px; font-weight: 700; color: #0F172A;">${c.name}</h3>
-            <p style="font-size: 12px; color: var(--text-muted);">${c.email}</p>
+        <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+          <div class="admin-avatar">${escapeHtmlStr((c.name || 'C').charAt(0).toUpperCase())}</div>
+          <div style="min-width: 0;">
+            <h3 style="font-size: 15px; font-weight: 700; color: #0F172A; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtmlStr(c.name || 'Inspector')}</h3>
+            <p style="font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtmlStr(c.email || '')}</p>
           </div>
         </div>
-        <button class="btn-icon" onclick="deleteChecker('${c.id}')" title="Delete Inspector" style="color: var(--danger);">
-          <i class="fas fa-trash-alt"></i>
-        </button>
       </div>
-      <div style="margin-top: 12px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px;">
-        <div><i class="fas fa-layer-group" style="color: var(--primary-light); width: 18px;"></i> <b>${c.assignedFloor || 'All Floors'}</b></div>
-        <div><i class="fas fa-phone-alt" style="color: var(--success); width: 18px;"></i> ${c.mobileNo || 'N/A'}</div>
+      <div style="margin-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #F8FAFC; padding: 5px 8px; border-radius: 6px; border: 1px solid #E2E8F0;">
+          <span style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; color: var(--text-secondary);">
+            <i class="fas fa-layer-group" style="color: var(--primary-light);"></i> Floor:
+          </span>
+          <select class="input-field" style="padding: 2px 26px 2px 8px; font-size: 12px; height: 28px; width: auto; max-width: 195px; font-weight: 600; border-radius: 6px; border-color: var(--primary-light); color: var(--primary-light); background-color: #FFF;" onchange="updateCheckerFloor(${idx}, this.value)">
+            <option value="Ground Floor (Labs & W/S)" ${c.assignedFloor === 'Ground Floor (Labs & W/S)' ? 'selected' : ''}>Ground Floor (Labs & W/S)</option>
+            <option value="First Floor" ${(c.assignedFloor === 'First Floor' || c.assignedFloor === '1st Floor') ? 'selected' : ''}>First Floor</option>
+            <option value="Second Floor" ${(c.assignedFloor === 'Second Floor' || c.assignedFloor === '2nd Floor') ? 'selected' : ''}>Second Floor</option>
+            <option value="Third Floor" ${(c.assignedFloor === 'Third Floor' || c.assignedFloor === '3rd Floor') ? 'selected' : ''}>Third Floor</option>
+            <option value="Fourth Floor" ${(c.assignedFloor === 'Fourth Floor' || c.assignedFloor === '4th Floor') ? 'selected' : ''}>Fourth Floor</option>
+            <option value="All Floors" ${c.assignedFloor === 'All Floors' ? 'selected' : ''}>All Floors</option>
+          </select>
+        </div>
+        <div><i class="fas fa-phone-alt" style="color: var(--success); width: 18px;"></i> ${escapeHtmlStr(c.mobileNo || 'N/A')}</div>
+        <div><i class="fas fa-key" style="color: var(--text-muted); width: 18px;"></i> Password: <b>${escapeHtmlStr(c.password || '—')}</b></div>
+      </div>
+      <div class="checker-card-actions">
+        <button type="button" class="btn-table-edit" onclick="openEditCheckerModal(${idx})" title="Edit Floor Inspector">
+          <i class="fas fa-edit"></i> Edit
+        </button>
+        <button type="button" class="btn-table-delete" onclick="deleteCheckerByIndex(${idx})" title="Delete Floor Inspector from Firebase">
+          <i class="fas fa-trash-alt"></i> Delete
+        </button>
       </div>
     </div>
   `).join('');
+}
+
+async function updateCheckerFloor(idxOrId, newFloor) {
+  const checker = typeof idxOrId === 'number'
+    ? checkersList[idxOrId]
+    : checkersList.find(x => x.docId === idxOrId || x.id === idxOrId || x.email === idxOrId);
+  const docId = checker ? (checker.docId || checker.id) : String(idxOrId);
+  try {
+    await db.collection('checkers').doc(docId).update({ assignedFloor: newFloor });
+    showLiveToast('Floor Updated', `Inspector floor changed to ${newFloor}.`, 'success');
+  } catch (err) {
+    try {
+      if (checker && checker.email) {
+        await db.collection('checkers').doc(checker.email.toLowerCase()).update({ assignedFloor: newFloor });
+        showLiveToast('Floor Updated', `Inspector floor changed to ${newFloor}.`, 'success');
+        return;
+      }
+    } catch (e2) { }
+    alert("Error updating floor: " + err.message);
+  }
 }
 
 function openAddCheckerModal() {
@@ -1730,6 +3167,8 @@ function openAddCheckerModal() {
 function closeAddCheckerModal() {
   const modal = document.getElementById('addCheckerModal');
   if (modal) modal.classList.remove('active');
+  const form = document.getElementById('addCheckerForm');
+  if (form) form.reset();
 }
 
 async function saveNewChecker(e) {
@@ -1752,14 +3191,98 @@ async function saveNewChecker(e) {
   }
 }
 
-async function deleteChecker(id) {
-  if (confirm("Are you sure you want to remove this floor inspector?")) {
-    try {
-      await db.collection('checkers').doc(id).delete();
-      showLiveToast('Inspector Removed', 'Floor inspector account has been removed.', 'warning');
-    } catch (e) {
-      alert("Error deleting inspector: " + e.message);
+function openEditCheckerModal(idx) {
+  const checker = checkersList[idx];
+  if (!checker) return;
+
+  document.getElementById('editChkDocId').value = checker.docId || checker.id || '';
+  document.getElementById('editChkName').value = checker.name || '';
+  document.getElementById('editChkEmail').value = checker.email || '';
+  document.getElementById('editChkMobile').value = checker.mobileNo || '';
+  document.getElementById('editChkFloor').value = checker.assignedFloor || 'All Floors';
+  document.getElementById('editChkPass').value = checker.password || '';
+
+  const modal = document.getElementById('editCheckerModal');
+  if (modal) modal.classList.add('active');
+}
+
+function closeEditCheckerModal() {
+  const modal = document.getElementById('editCheckerModal');
+  if (modal) modal.classList.remove('active');
+}
+
+async function saveEditedChecker(e) {
+  e.preventDefault();
+  const docId = document.getElementById('editChkDocId').value.trim();
+  if (!docId) return;
+
+  const btn = document.getElementById('btnSaveEditedChecker');
+  const oldHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Saving...';
+  }
+
+  const name = document.getElementById('editChkName').value.trim();
+  const email = document.getElementById('editChkEmail').value.trim().toLowerCase();
+  const mobileNo = document.getElementById('editChkMobile').value.trim();
+  const assignedFloor = document.getElementById('editChkFloor').value;
+  const password = document.getElementById('editChkPass').value.trim();
+
+  try {
+    await db.collection('checkers').doc(docId).set({
+      name,
+      email,
+      mobileNo,
+      assignedFloor,
+      password,
+      updatedAt: Date.now()
+    }, { merge: true });
+
+    closeEditCheckerModal();
+    showLiveToast('Inspector Updated', `${name} (${assignedFloor}) updated in Firebase!`, 'success');
+  } catch (err) {
+    console.error('Edit checker error:', err);
+    alert('Error updating floor inspector: ' + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = oldHtml;
     }
+  }
+}
+
+function deleteCurrentEditChecker() {
+  const docId = document.getElementById('editChkDocId').value.trim();
+  if (!docId) return;
+  const checker = checkersList.find(c => (c.docId || c.id) === docId);
+  deleteCheckerByDocId(docId, checker);
+}
+
+function deleteCheckerByIndex(idx) {
+  const checker = checkersList[idx];
+  if (!checker) return;
+  deleteCheckerByDocId(checker.docId || checker.id, checker);
+}
+
+async function deleteChecker(id) {
+  const checker = checkersList.find(c => (c.docId || c.id) === id || c.email === id);
+  return deleteCheckerByDocId(checker ? (checker.docId || checker.id) : id, checker);
+}
+
+async function deleteCheckerByDocId(docId, checker) {
+  const label = checker ? `${checker.name || 'Inspector'} (${checker.email || docId})` : docId;
+  if (!confirm(`Are you sure you want to permanently DELETE this Floor Inspector from Firebase?\n\n${label}`)) {
+    return;
+  }
+
+  try {
+    await db.collection('checkers').doc(docId).delete();
+    closeEditCheckerModal();
+    showLiveToast('Inspector Removed', `${checker ? checker.name : 'Floor inspector'} removed from Firebase.`, 'warning');
+  } catch (err) {
+    console.error('Delete checker error:', err);
+    alert("Error deleting inspector: " + err.message);
   }
 }
 
@@ -1832,10 +3355,10 @@ function toggleCustomMenu(dropdownId) {
   const container = document.getElementById(dropdownId);
   if (!container) return;
   const isOpened = container.classList.contains('open');
-  
+
   // Close any other open dropdowns
   document.querySelectorAll('.custom-dropdown-container').forEach(c => c.classList.remove('open'));
-  
+
   if (!isOpened) {
     container.classList.add('open');
   }
@@ -1875,6 +3398,7 @@ function handleCustomFloorSelect(floorVal, floorLabel) {
   const container = document.getElementById('customFloorDropdown');
   if (container) container.classList.remove('open');
 
+  populateRoomFilterDropdown();
   renderTimetableTable();
 }
 
@@ -1893,6 +3417,72 @@ function handleCustomDeptSelect(deptVal, deptLabel) {
   renderTimetableTable();
 }
 
+function handleCustomRoomSelect(roomVal, roomLabel) {
+  activeTimetableRoom = roomVal;
+  const labelElem = document.getElementById('selectedRoomText');
+  if (labelElem) labelElem.textContent = roomLabel;
+
+  document.querySelectorAll('#customRoomDropdown .dropdown-item').forEach(item => {
+    item.classList.toggle('active', item.getAttribute('data-val') === roomVal);
+  });
+
+  const container = document.getElementById('customRoomDropdown');
+  if (container) container.classList.remove('open');
+
+  renderTimetableTable();
+}
+
+function populateRoomFilterDropdown() {
+  const menu = document.getElementById('customRoomDropdownMenu');
+  const suggestionsDatalist = document.getElementById('addRoomSuggestions');
+
+  const roomSet = new Set();
+  masterTimetableEntries.forEach(e => {
+    if (e.roomNo && e.roomNo.trim()) {
+      if (activeTimetableFloor === 'ALL' || (e.floor || '').toLowerCase().includes(activeTimetableFloor.toLowerCase())) {
+        roomSet.add(e.roomNo.trim());
+      }
+    }
+  });
+
+  if (activeTimetableRoom !== 'ALL' && !roomSet.has(activeTimetableRoom)) {
+    activeTimetableRoom = 'ALL';
+    const labelElem = document.getElementById('selectedRoomText');
+    if (labelElem) labelElem.textContent = 'All Rooms';
+  }
+
+  const sortedRooms = Array.from(roomSet).sort((a, b) => {
+    return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+  });
+
+  if (menu) {
+    let html = `
+      <div class="dropdown-item ${activeTimetableRoom === 'ALL' ? 'active' : ''}" data-val="ALL" onclick="handleCustomRoomSelect('ALL', 'All Rooms')">
+        <div class="item-left"><i class="fas fa-border-all"></i> <span>All Rooms (${sortedRooms.length})</span></div>
+        <i class="fas fa-check check-icon"></i>
+      </div>
+    `;
+
+    sortedRooms.forEach(room => {
+      const isActive = activeTimetableRoom === room ? 'active' : '';
+      html += `
+        <div class="dropdown-item ${isActive}" data-val="${room}" onclick="handleCustomRoomSelect('${room}', 'Room ${room}')">
+          <div class="item-left"><i class="fas fa-door-open"></i> <span>Room ${room}</span></div>
+          <i class="fas fa-check check-icon"></i>
+        </div>
+      `;
+    });
+
+    menu.innerHTML = html;
+  }
+
+  if (suggestionsDatalist) {
+    const allUniqueRooms = Array.from(new Set(masterTimetableEntries.map(e => (e.roomNo || '').trim()).filter(Boolean)))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+    suggestionsDatalist.innerHTML = allUniqueRooms.map(r => `<option value="${r}">`).join('');
+  }
+}
+
 function renderTimetableTable() {
   const tbody = document.getElementById('timetableTableBody');
   if (!tbody) return;
@@ -1909,6 +3499,10 @@ function renderTimetableTable() {
     filtered = filtered.filter(e => (e.floor || '').toLowerCase().includes(activeTimetableFloor.toLowerCase()));
   }
 
+  if (activeTimetableRoom !== 'ALL') {
+    filtered = filtered.filter(e => (e.roomNo || '').toLowerCase() === activeTimetableRoom.toLowerCase());
+  }
+
   if (activeTimetableDept !== 'ALL') {
     filtered = filtered.filter(e => {
       const c = (e.classDiv || '').toUpperCase();
@@ -1922,6 +3516,10 @@ function renderTimetableTable() {
       if (activeTimetableDept === 'FY') return c.includes('FIRST YEAR');
       return false;
     });
+  }
+
+  if (activeTimetableType !== 'ALL') {
+    filtered = filtered.filter(e => normalizeLectureType(e.lectureType || e.type, e) === activeTimetableType);
   }
 
   if (query) {
@@ -1940,11 +3538,13 @@ function renderTimetableTable() {
   if (b2) b2.textContent = countText;
 
   if (filtered.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 35px 20px; color: var(--text-muted); font-size: 14px;"><i class="fas fa-search" style="font-size: 24px; margin-bottom: 8px; display: block; opacity: 0.5;"></i>No timetable slots found for the selected day/floor/department/search criteria.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="10" style="text-align: center; padding: 35px 20px; color: var(--text-muted); font-size: 14px;"><i class="fas fa-search" style="font-size: 24px; margin-bottom: 8px; display: block; opacity: 0.5;"></i>No timetable slots found for the selected day/floor/room/department/type/search criteria.</td></tr>';
     return;
   }
 
-  tbody.innerHTML = filtered.map((e, idx) => `
+  tbody.innerHTML = filtered.map((e, idx) => {
+    const slotType = normalizeLectureType(e.lectureType || e.type, e);
+    return `
     <tr>
       <td style="text-align: center;"><b>${idx + 1}</b></td>
       <td><span class="day-badge">${e.day}</span></td>
@@ -1953,21 +3553,45 @@ function renderTimetableTable() {
       <td style="text-align: center;"><span class="room-badge">${e.roomNo}</span></td>
       <td><b>${e.classDiv}</b></td>
       <td><b>${e.subject}</b></td>
+      <td style="text-align: center;"><span class="type-badge ${slotType === 'PR' ? 'pr' : 'th'}">${slotType}</span></td>
       <td>${(e.teacherName || '').toUpperCase()}</td>
       <td style="text-align: center;">
-        <button type="button" class="btn-table-edit" onclick="openEditTimetableModal(${e.originalIndex})" title="Edit this slot in master timetable">
-          <i class="fas fa-edit"></i> Edit
-        </button>
+        <div style="display: inline-flex; gap: 6px; justify-content: center;">
+          <button type="button" class="btn-table-edit" onclick="openEditTimetableModal(${e.originalIndex})" title="Edit this slot in master timetable">
+            <i class="fas fa-edit"></i> Edit
+          </button>
+          <button type="button" class="btn-table-delete" onclick="deleteTimetableSlot(${e.originalIndex})" title="Permanently delete this slot">
+            <i class="fas fa-trash-alt"></i> Delete
+          </button>
+        </div>
       </td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
+}
+
+function handleCustomTypeSelect(val, label) {
+  activeTimetableType = val;
+  const labelElem = document.getElementById('selectedTypeText');
+  if (labelElem) labelElem.textContent = label;
+
+  document.querySelectorAll('#customTypeDropdown .dropdown-item').forEach(item => {
+    item.classList.toggle('active', item.getAttribute('data-val') === val);
+  });
+
+  const container = document.getElementById('customTypeDropdown');
+  if (container) container.classList.remove('open');
+
+  renderTimetableTable();
 }
 
 function resetTimetableFilters() {
   activeTimetableDay = 'ALL';
   activeTimetableFloor = 'ALL';
   activeTimetableDept = 'ALL';
-  
+  activeTimetableRoom = 'ALL';
+  activeTimetableType = 'ALL';
+
   const dLabel = document.getElementById('selectedDayText');
   if (dLabel) dLabel.textContent = 'All Days (Mon – Sat)';
   document.querySelectorAll('#customDayDropdown .dropdown-item').forEach(item => {
@@ -1986,9 +3610,22 @@ function resetTimetableFilters() {
     item.classList.toggle('active', item.getAttribute('data-val') === 'ALL');
   });
 
+  const rLabel = document.getElementById('selectedRoomText');
+  if (rLabel) rLabel.textContent = 'All Rooms';
+  document.querySelectorAll('#customRoomDropdown .dropdown-item').forEach(item => {
+    item.classList.toggle('active', item.getAttribute('data-val') === 'ALL');
+  });
+
+  const typeLabel = document.getElementById('selectedTypeText');
+  if (typeLabel) typeLabel.textContent = 'All (TH & PR)';
+  document.querySelectorAll('#customTypeDropdown .dropdown-item').forEach(item => {
+    item.classList.toggle('active', item.getAttribute('data-val') === 'ALL');
+  });
+
   if (document.getElementById('ttSearchInput')) {
     document.getElementById('ttSearchInput').value = '';
   }
+  populateRoomFilterDropdown();
   renderTimetableTable();
 }
 
@@ -2004,6 +3641,8 @@ function openEditTimetableModal(originalIndex) {
   document.getElementById('editClassDiv').value = slot.classDiv || '';
   document.getElementById('editSubject').value = slot.subject || '';
   document.getElementById('editTeacherName').value = slot.teacherName || '';
+  const editTypeEl = document.getElementById('editLectureType');
+  if (editTypeEl) editTypeEl.value = normalizeLectureType(slot.lectureType || slot.type, slot);
 
   const modal = document.getElementById('editTimetableModal');
   if (modal) modal.classList.add('active');
@@ -2033,30 +3672,17 @@ async function saveEditedTimetableSlot(e) {
     roomNo: document.getElementById('editRoomNo').value.trim(),
     classDiv: document.getElementById('editClassDiv').value.trim(),
     subject: document.getElementById('editSubject').value.trim(),
-    teacherName: document.getElementById('editTeacherName').value.trim()
+    teacherName: document.getElementById('editTeacherName').value.trim(),
+    lectureType: document.getElementById('editLectureType') ? document.getElementById('editLectureType').value : 'TH'
   };
 
   masterTimetableEntries[idx] = updatedSlot;
 
   try {
-    const jsonString = JSON.stringify(masterTimetableEntries);
-    
-    await Promise.all([
-      db.collection('timetable_master').doc('master_bundle').set({
-        jsonData: jsonString,
-        updatedAt: Date.now(),
-        version: 2,
-        count: masterTimetableEntries.length
-      }),
-      db.collection('timetable').doc('master_bundle').set({
-        jsonData: jsonString,
-        updatedAt: Date.now(),
-        version: 2,
-        count: masterTimetableEntries.length
-      })
-    ]);
+    await syncTimetableArrayToFirestore(masterTimetableEntries);
 
     closeEditTimetableModal();
+    populateRoomFilterDropdown();
     renderTimetableTable();
     renderDashboard();
     showLiveToast('Timetable Updated', `Slot for Room ${updatedSlot.roomNo} (${updatedSlot.classDiv} - ${updatedSlot.teacherName}) saved live to Firestore cloud!`, 'success');
@@ -2071,6 +3697,1081 @@ async function saveEditedTimetableSlot(e) {
   }
 }
 
+function deleteCurrentEditSlot() {
+  const idx = parseInt(document.getElementById('editSlotIndex').value, 10);
+  if (!isNaN(idx) && idx >= 0 && idx < masterTimetableEntries.length) {
+    deleteTimetableSlot(idx);
+  }
+}
+
+async function deleteTimetableSlot(originalIndex) {
+  const slot = masterTimetableEntries[originalIndex];
+  if (!slot) return;
+
+  const confirmMsg = `Are you sure you want to permanently DELETE this lecture slot?\n\n` +
+    `Day: ${slot.day}\n` +
+    `Room: ${slot.roomNo} (${slot.floor})\n` +
+    `Time: ${slot.timeSlot}\n` +
+    `Class: ${slot.classDiv}\n` +
+    `Subject: ${slot.subject}\n` +
+    `Teacher: ${slot.teacherName}\n\n` +
+    `This will immediately sync to Firestore and remove it from all Checker devices in real-time.`;
+
+  if (!confirm(confirmMsg)) return;
+
+  masterTimetableEntries.splice(originalIndex, 1);
+
+  try {
+    await syncTimetableArrayToFirestore(masterTimetableEntries);
+
+    closeEditTimetableModal();
+    populateRoomFilterDropdown();
+    renderTimetableTable();
+    renderDashboard();
+    showLiveToast('Slot Deleted', `Room ${slot.roomNo} slot removed and synced live to Firestore!`, 'danger');
+  } catch (err) {
+    console.error("Firestore Timetable Delete Error:", err);
+    alert("Error deleting slot from Firestore: " + err.message);
+  }
+}
+
+function openAddTimetableModal() {
+  const modal = document.getElementById('addTimetableModal');
+  if (!modal) return;
+  if (activeTimetableDay !== 'ALL') {
+    const daySelect = document.getElementById('addDay');
+    if (daySelect) daySelect.value = activeTimetableDay;
+  }
+  if (activeTimetableFloor !== 'ALL') {
+    const floorSelect = document.getElementById('addFloor');
+    if (floorSelect) floorSelect.value = activeTimetableFloor;
+  }
+  if (activeTimetableRoom !== 'ALL') {
+    const roomInput = document.getElementById('addRoomNo');
+    if (roomInput) roomInput.value = activeTimetableRoom;
+  }
+  modal.classList.add('active');
+}
+
+function closeAddTimetableModal() {
+  const modal = document.getElementById('addTimetableModal');
+  if (modal) modal.classList.remove('active');
+  const form = document.getElementById('addTimetableForm');
+  if (form) form.reset();
+}
+
+async function saveNewTimetableSlot(e) {
+  e.preventDefault();
+  const btn = document.getElementById('btnSaveNewSlot');
+  const oldBtnHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Adding to Cloud...';
+  }
+
+  const newSlot = {
+    day: document.getElementById('addDay').value.trim(),
+    floor: document.getElementById('addFloor').value.trim(),
+    timeSlot: document.getElementById('addTimeSlot').value.trim(),
+    roomNo: document.getElementById('addRoomNo').value.trim(),
+    classDiv: document.getElementById('addClassDiv').value.trim(),
+    subject: document.getElementById('addSubject').value.trim(),
+    teacherName: document.getElementById('addTeacherName').value.trim(),
+    lectureType: document.getElementById('addLectureType') ? document.getElementById('addLectureType').value : 'TH'
+  };
+
+  masterTimetableEntries.push(newSlot);
+
+  try {
+    await syncTimetableArrayToFirestore(masterTimetableEntries);
+
+    closeAddTimetableModal();
+    populateRoomFilterDropdown();
+    renderTimetableTable();
+    renderDashboard();
+    showLiveToast('Slot Added Successfully', `Room ${newSlot.roomNo} (${newSlot.classDiv} - ${newSlot.subject}) synced live to Firestore!`, 'success');
+  } catch (err) {
+    console.error("Firestore Timetable Add Error:", err);
+    alert("Error adding slot to Firestore: " + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = oldBtnHtml;
+    }
+  }
+}
+
+/* ==========================================================================
+   6B. IMPORT NEW TIMETABLE & DELETE ALL OLD TIMETABLE FROM FIREBASE
+   ========================================================================== */
+function escapeHtmlStr(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function normalizeTimetableDay(rawDay) {
+  const val = String(rawDay || '').trim();
+  if (!val) return '';
+  const lower = val.toLowerCase();
+  const map = {
+    mon: 'Monday', monday: 'Monday',
+    tue: 'Tuesday', tues: 'Tuesday', tuesday: 'Tuesday',
+    wed: 'Wednesday', weds: 'Wednesday', wednesday: 'Wednesday',
+    thu: 'Thursday', thur: 'Thursday', thurs: 'Thursday', thursday: 'Thursday',
+    fri: 'Friday', friday: 'Friday',
+    sat: 'Saturday', saturday: 'Saturday',
+    sun: 'Sunday', sunday: 'Sunday'
+  };
+  return map[lower] || val;
+}
+
+function inferFloorFromRoom(roomNo) {
+  const r = String(roomNo || '').trim().toUpperCase();
+  if (!r) return '';
+  if (r.startsWith('1')) return 'First Floor';
+  if (r.startsWith('2')) return 'Second Floor';
+  if (r.startsWith('3')) return 'Third Floor';
+  if (r.startsWith('4')) return 'Fourth Floor';
+  if (r.startsWith('0') || r.startsWith('G') || r.includes('WORKSHOP') || r.includes('LAB')) return 'Ground Floor';
+  return 'Ground Floor';
+}
+
+function normalizeLectureType(rawType, fallbackEntry = {}) {
+  const val = String(rawType || '').trim().toUpperCase();
+  if (val === 'PR' || val === 'PRACTICAL' || val === 'LAB') return 'PR';
+  if (val === 'TH' || val === 'THEORY' || val === 'LECTURE') return 'TH';
+  const c = String(fallbackEntry.classDiv || '');
+  const s = String(fallbackEntry.subject || '').toUpperCase();
+  const r = String(fallbackEntry.roomNo || '').toUpperCase();
+  if (c.includes('Batch') || s.includes('LAB') || r.includes('LAB') || r.includes('WORKSHOP')) {
+    return 'PR';
+  }
+  return 'TH';
+}
+
+function normalizeImportedRow(rawObj) {
+  const byNormKey = {};
+  Object.keys(rawObj || {}).forEach(k => {
+    const nk = String(k).toLowerCase().replace(/[^a-z0-9]/g, '');
+    byNormKey[nk] = rawObj[k];
+  });
+
+  const pick = (keys) => {
+    for (const k of keys) {
+      if (byNormKey[k] !== undefined && byNormKey[k] !== null && String(byNormKey[k]).trim() !== '') {
+        return String(byNormKey[k]).trim();
+      }
+    }
+    return '';
+  };
+
+  const day = normalizeTimetableDay(pick(['day', 'dayofweek', 'weekday']));
+  const timeSlot = pick(['timeslot', 'time', 'slot', 'timing', 'lecturetime', 'period']);
+  const roomNo = pick(['roomno', 'room', 'classroom', 'lab', 'roomnumber', 'roomname']);
+  const floorRaw = pick(['floor', 'floorno', 'floorname']);
+  const floor = floorRaw || inferFloorFromRoom(roomNo);
+  const classDiv = pick(['classdiv', 'class', 'division', 'div', 'classname', 'batch', 'classdivision']);
+  const subject = pick(['subject', 'sub', 'subjectname', 'course']);
+  const teacherName = pick(['teachername', 'teacher', 'faculty', 'lecturer', 'lecturername', 'staff', 'staffname']);
+  const rawType = pick(['lecturetype', 'type', 'thpr', 'sessiontype', 'mode']);
+  const lectureType = normalizeLectureType(rawType, { classDiv, subject, roomNo });
+
+  return { day, timeSlot, floor, roomNo, classDiv, subject, teacherName, lectureType };
+}
+
+function parseDelimitedLine(line, delimiter) {
+  const cells = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delimiter && !inQuotes) {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function detectDelimiter(headerLine) {
+  const tabCount = (headerLine.match(/\t/g) || []).length;
+  const commaCount = (headerLine.match(/,/g) || []).length;
+  const semiCount = (headerLine.match(/;/g) || []).length;
+  if (tabCount >= commaCount && tabCount >= semiCount && tabCount > 0) return '\t';
+  if (semiCount > commaCount) return ';';
+  return ',';
+}
+
+let pendingMatrixImportState = null;
+
+function parseGridRowsFromDelimitedText(text) {
+  const cleanText = String(text || '').replace(/^\uFEFF/, '');
+  const lines = cleanText.split(/\r?\n/);
+  const nonEmpty = lines.filter(l => l.trim().length > 0);
+  if (nonEmpty.length === 0) return [];
+
+  const tabLines = nonEmpty.filter(l => l.includes('\t')).length;
+  const commaLines = nonEmpty.filter(l => l.includes(',')).length;
+  const semiLines = nonEmpty.filter(l => l.includes(';')).length;
+
+  const isTrueTabular = tabLines > 0 ||
+    commaLines >= Math.max(2, Math.ceil(nonEmpty.length * 0.35)) ||
+    semiLines >= Math.max(2, Math.ceil(nonEmpty.length * 0.35));
+
+  if (!isTrueTabular) {
+    return nonEmpty.map(l => l.trim().split(/\s{2,}/).map(c => c.trim()));
+  }
+
+  const delimiter = tabLines > 0 ? '\t' : (semiLines > commaLines ? ';' : ',');
+  return lines.map(l => parseDelimitedLine(l, delimiter));
+}
+
+function matchDayHeaderToken(cellVal) {
+  const norm = String(cellVal || '').trim().toLowerCase().replace(/[^a-z]/g, '');
+  const map = {
+    mon: 'Monday', monday: 'Monday',
+    tue: 'Tuesday', tues: 'Tuesday', tuesday: 'Tuesday',
+    wed: 'Wednesday', weds: 'Wednesday', wednesday: 'Wednesday',
+    thu: 'Thursday', thur: 'Thursday', thurs: 'Thursday', thursday: 'Thursday',
+    fri: 'Friday', friday: 'Friday',
+    sat: 'Saturday', saturday: 'Saturday'
+  };
+  return map[norm] || '';
+}
+
+function formatSingleTime12h(rawPart) {
+  const clean = String(rawPart || '').trim().replace(/\./g, ':');
+  const m = clean.match(/^(\d{1,2})(?:\s*:\s*(\d{2}))?\s*(am|pm)?$/i);
+  if (!m) return clean;
+  let h = parseInt(m[1], 10);
+  const min = m[2] || '00';
+  let mer = m[3] ? m[3].toUpperCase() : '';
+  if (!mer) {
+    if (h >= 13 && h <= 23) {
+      mer = 'PM';
+      if (h > 12) h -= 12;
+    } else if (h === 12 || (h >= 1 && h <= 7)) {
+      mer = 'PM';
+    } else {
+      mer = 'AM';
+    }
+  } else if (h > 12) {
+    h -= 12;
+  }
+  return `${String(h).padStart(2, '0')}:${min} ${mer}`;
+}
+
+function normalizeTimeRange(rawTime) {
+  const txt = String(rawTime || '').trim();
+  if (!txt) return '';
+  const parts = txt.split(/\s*(?:-|to|–|—)\s*/i).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${formatSingleTime12h(parts[0])} - ${formatSingleTime12h(parts[1])}`;
+  }
+  return formatSingleTime12h(txt);
+}
+
+function isTimeRangeToken(txt) {
+  return /^\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?\s*(?:-|to|–|—)\s*\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)?$/i.test(String(txt || '').trim());
+}
+
+function parseLegendTeacherMap(gridRows, startRowIdx) {
+  const map = {};
+  let titleCol = -1;
+  let abbrevCol = -1;
+  let teacherCol = -1;
+  let legendHeaderIdx = -1;
+
+  for (let r = startRowIdx; r < gridRows.length; r++) {
+    const row = gridRows[r] || [];
+    const upperCells = row.map(c => String(c || '').trim().toUpperCase());
+    const subCol = upperCells.findIndex(c => c.includes('SUBJECT TITLE') || c === 'SUBJECT');
+    const aIdx = upperCells.findIndex(c => c === 'ABBREVIATION' || c === 'ABBR' || c === 'SHORT NAME' || c === 'SUB CODE');
+    const tIdx = upperCells.findIndex(c => c.includes('TEACHER') || c.includes('FACULTY') || c.includes('STAFF'));
+    if (aIdx !== -1 && tIdx !== -1) {
+      legendHeaderIdx = r;
+      titleCol = subCol;
+      abbrevCol = aIdx;
+      teacherCol = tIdx;
+      break;
+    }
+  }
+
+  if (legendHeaderIdx === -1) return { map, legendHeaderIdx: -1 };
+
+  for (let r = legendHeaderIdx + 1; r < gridRows.length; r++) {
+    const row = gridRows[r] || [];
+    const title = titleCol !== -1 ? String(row[titleCol] || '').trim().toUpperCase() : '';
+    const abbr = String(row[abbrevCol] || '').trim().toUpperCase();
+    const teacher = String(row[teacherCol] || '').trim();
+    if (abbr && teacher) {
+      if (!map[abbr]) map[abbr] = teacher;
+      if (title.includes('PHYSICS') && !map.PHY) map.PHY = teacher;
+      if (title.includes('CHEMISTRY') && !map.CHE) map.CHE = teacher;
+    }
+  }
+  return { map, legendHeaderIdx };
+}
+
+function resolveTeacherFromLegend(subjectText, legendMap) {
+  if (!subjectText || !legendMap) return '';
+  const parts = String(subjectText).split('/').map(s => s.trim().toUpperCase()).filter(Boolean);
+  const teachers = [];
+  parts.forEach(code => {
+    const t = legendMap[code];
+    if (t && !teachers.includes(t)) teachers.push(t);
+  });
+  return teachers.join(' / ');
+}
+
+function reshapeVerticalSingleColumnMatrix(gridRows) {
+  const flat = gridRows
+    .map(r => (r || []).map(c => String(c || '').trim()).filter(Boolean))
+    .filter(r => r.length === 1)
+    .map(r => r[0]);
+
+  if (flat.length < 10) return null;
+
+  let dayStart = -1;
+  let days = [];
+  for (let i = 0; i < Math.min(flat.length, 15); i++) {
+    const dList = [];
+    let j = i;
+    while (j < flat.length && matchDayHeaderToken(flat[j])) {
+      dList.push(matchDayHeaderToken(flat[j]));
+      j++;
+    }
+    if (dList.length >= 3) {
+      dayStart = i;
+      days = dList;
+      break;
+    }
+  }
+  if (dayStart === -1) return null;
+
+  const reshaped = [];
+  for (let i = 0; i < dayStart; i++) {
+    reshaped.push([flat[i]]);
+  }
+  reshaped.push(['TIME', ...days.map(d => d.substring(0, 3).toUpperCase())]);
+
+  let idx = dayStart + days.length;
+  while (idx < flat.length) {
+    const cur = flat[idx];
+    if (/^time$/i.test(cur)) {
+      idx++;
+      continue;
+    }
+    if (/^sr\.?\s*no$/i.test(cur)) {
+      // Legend block: columns [SR. NO, SUBJECT TITLE, ABBREVIATION, SUBJECT CODE, TEACHER]
+      const headers = [];
+      let hCount = 0;
+      while (idx < flat.length && hCount < 5) {
+        headers.push(flat[idx++]);
+        hCount++;
+      }
+      reshaped.push(headers);
+      while (idx + 4 < flat.length) {
+        reshaped.push(flat.slice(idx, idx + 5));
+        idx += 5;
+      }
+      break;
+    }
+    if (isTimeRangeToken(cur)) {
+      const next = flat[idx + 1] || '';
+      if (/lunch|recess|break/i.test(next)) {
+        reshaped.push([cur, next]);
+        idx += 2;
+      } else {
+        const row = [cur];
+        for (let k = 1; k <= days.length && idx + k < flat.length; k++) {
+          row.push(flat[idx + k]);
+        }
+        reshaped.push(row);
+        idx += 1 + days.length;
+      }
+      continue;
+    }
+    idx++;
+  }
+  return reshaped;
+}
+
+function detectAndParseClassroomMatrix(gridRows, allowVerticalReshape = true) {
+  if (!Array.isArray(gridRows) || gridRows.length < 3) return null;
+
+  let headerRowIdx = -1;
+  let dayCols = [];
+
+  for (let r = 0; r < Math.min(gridRows.length, 15); r++) {
+    const row = gridRows[r] || [];
+    const found = [];
+    row.forEach((cell, cIdx) => {
+      const dayName = matchDayHeaderToken(cell);
+      if (dayName) found.push({ colIdx: cIdx, dayName });
+    });
+    if (found.length >= 3) {
+      headerRowIdx = r;
+      dayCols = found;
+      break;
+    }
+  }
+
+  if (headerRowIdx === -1) {
+    if (allowVerticalReshape) {
+      const reshaped = reshapeVerticalSingleColumnMatrix(gridRows);
+      if (reshaped) return detectAndParseClassroomMatrix(reshaped, false);
+    }
+    return null;
+  }
+
+  let detectedRoom = '';
+  let fallbackRoom = '';
+  let detectedClass = '';
+  for (let r = 0; r < headerRowIdx; r++) {
+    const row = gridRows[r] || [];
+    for (const cell of row) {
+      const txt = String(cell || '').trim();
+      if (!txt) continue;
+      const upper = txt.toUpperCase();
+      if (upper.includes('TIME TABLE') || upper.includes('TIMETABLE')) continue;
+      if (/^class\s*teacher/i.test(txt) || /^w\.?\s*e\.?\s*f/i.test(txt)) continue;
+      if (/^class\s*[:\-]+/i.test(txt)) {
+        detectedClass = txt.replace(/^class\s*[:\-]+\s*/i, '').trim();
+        continue;
+      }
+      if (/^(room\s*(no\.?|number)?|day|time|class)\s*[:\-]?$/i.test(txt)) continue;
+      if (/^room/i.test(txt)) {
+        const cleaned = txt.replace(/^room\s*(no\.?|number)?\s*[:\-]*\s*/i, '').trim();
+        if (cleaned) detectedRoom = cleaned;
+      } else if (!fallbackRoom) {
+        fallbackRoom = txt;
+      }
+    }
+  }
+  if (!detectedRoom) detectedRoom = fallbackRoom;
+
+  const { map: legendMap, legendHeaderIdx } = parseLegendTeacherMap(gridRows, headerRowIdx + 1);
+  const hasLegendMap = Object.keys(legendMap).length > 0;
+  const bodyEndIdx = legendHeaderIdx !== -1 ? legendHeaderIdx : gridRows.length;
+
+  const firstDayColIdx = dayCols[0].colIdx;
+  const bodyRows = [];
+  for (let r = headerRowIdx + 1; r < bodyEndIdx; r++) {
+    const row = gridRows[r] || [];
+    const rowText = row.map(c => String(c || '').trim()).join(' ').toUpperCase();
+    if (rowText.includes('LUNCH BREAK') || rowText.includes('SHORT BREAK') || rowText.includes('RECESS')) continue;
+    const hasDayContent = dayCols.some(dc => String(row[dc.colIdx] || '').trim() !== '');
+    if (hasDayContent) bodyRows.push(row);
+  }
+
+  if (bodyRows.length === 0) return null;
+
+  const extractRowTime = (row) => {
+    if (firstDayColIdx <= 0) return '';
+    for (let c = firstDayColIdx - 1; c >= 0; c--) {
+      const leftTxt = String(row[c] || '').trim();
+      if (leftTxt && (/\d{1,2}[:.]\d{2}/.test(leftTxt) || isTimeRangeToken(leftTxt))) {
+        return normalizeTimeRange(leftTxt);
+      }
+    }
+    return '';
+  };
+
+  const rowsWithOwnTimeCount = bodyRows.filter(r => Boolean(extractRowTime(r))).length;
+  const isSubjectOnlyRows = hasLegendMap || rowsWithOwnTimeCount === bodyRows.length;
+
+  const periods = [];
+  let i = 0;
+  while (i < bodyRows.length) {
+    const rowA = bodyRows[i];
+    const hasMultilineCells = dayCols.some(dc => String(rowA[dc.colIdx] || '').includes('\n'));
+    const explicitTime = extractRowTime(rowA);
+
+    if (isSubjectOnlyRows || hasMultilineCells || i + 1 >= bodyRows.length) {
+      const cells = [];
+      dayCols.forEach(dc => {
+        const raw = String(rowA[dc.colIdx] || '').trim();
+        if (!raw) return;
+        const parts = raw.split(/\r?\n/).map(p => p.trim()).filter(Boolean);
+        let subj = parts[0] || '';
+        let teacher = parts.slice(1).join(' / ');
+        if (parts.length === 1 && !hasLegendMap) {
+          const spacedParts = raw.split(/\s{4,}/).map(p => p.trim().replace(/\s{2,}/g, ' ')).filter(Boolean);
+          if (spacedParts.length >= 2) {
+            subj = spacedParts[0];
+            teacher = spacedParts.slice(1).join(' / ');
+          }
+        }
+        if (!teacher) teacher = resolveTeacherFromLegend(subj, legendMap);
+        cells.push({
+          day: dc.dayName,
+          subject: subj,
+          teacherName: teacher
+        });
+      });
+      periods.push({ periodIndex: periods.length, explicitTimeSlot: explicitTime, cells });
+      i += 1;
+    } else {
+      const rowB = bodyRows[i + 1];
+      const cells = [];
+      dayCols.forEach(dc => {
+        const subj = String(rowA[dc.colIdx] || '').trim();
+        const teacher = String(rowB[dc.colIdx] || '').trim();
+        if (subj || teacher) {
+          cells.push({ day: dc.dayName, subject: subj, teacherName: teacher });
+        }
+      });
+      periods.push({ periodIndex: periods.length, explicitTimeSlot: explicitTime, cells });
+      i += 2;
+    }
+  }
+
+  if (periods.length === 0) return null;
+  return { detectedRoom, detectedClass, periods };
+}
+
+function buildEntriesFromMatrixData(matrixState, roomNo, floor, classDiv, startSlotIdx, lectureType = 'TH') {
+  const entries = [];
+  if (!matrixState || !Array.isArray(matrixState.periods)) return entries;
+
+  const resolvedType = normalizeLectureType(lectureType, { classDiv, roomNo });
+  matrixState.periods.forEach((p) => {
+    const slotObj = DEFAULT_SLOTS[startSlotIdx + p.periodIndex];
+    const timeSlot = p.explicitTimeSlot || (slotObj ? `${slotObj.start} - ${slotObj.end}` : `Slot ${startSlotIdx + p.periodIndex + 1}`);
+    p.cells.forEach(c => {
+      if (!c.subject && !c.teacherName) return;
+      entries.push({
+        day: c.day,
+        timeSlot,
+        floor: floor || inferFloorFromRoom(roomNo),
+        roomNo: roomNo || matrixState.detectedRoom || '',
+        classDiv: classDiv || 'FY',
+        subject: c.subject,
+        teacherName: (c.teacherName || '').toUpperCase(),
+        lectureType: resolvedType
+      });
+    });
+  });
+
+  return entries;
+}
+
+function parseDelimitedTimetableText(text) {
+  const cleanText = String(text || '').replace(/^\uFEFF/, '');
+  const lines = cleanText.split(/\r?\n/).filter(l => l.trim().length > 0);
+  if (lines.length < 2) {
+    throw new Error('File must contain a header row and at least one timetable slot row.');
+  }
+
+  const delimiter = detectDelimiter(lines[0]);
+  const headers = parseDelimitedLine(lines[0], delimiter);
+  const rawRows = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const values = parseDelimitedLine(lines[i], delimiter);
+    if (values.every(v => !v)) continue;
+    const obj = {};
+    headers.forEach((h, idx) => {
+      if (h) obj[h] = values[idx] !== undefined ? values[idx] : '';
+    });
+    rawRows.push(obj);
+  }
+  return rawRows;
+}
+
+function parseJsonTimetableText(text) {
+  let clean = String(text || '').trim().replace(/^\uFEFF/, '');
+  // Also support JS export files like window.TIMETABLE_MASTER_DATA = [...]
+  const assignMatch = clean.match(/=\s*(\[[\s\S]*\])\s*;?\s*$/);
+  if (assignMatch) clean = assignMatch[1];
+
+  const parsed = JSON.parse(clean);
+  if (Array.isArray(parsed)) return parsed;
+  if (parsed && Array.isArray(parsed.entries)) return parsed.entries;
+  if (parsed && typeof parsed.jsonData === 'string') return JSON.parse(parsed.jsonData);
+  throw new Error('JSON must be an array of timetable slots.');
+}
+
+function openImportTimetableModal() {
+  resetImportModalState();
+  const modal = document.getElementById('importTimetableModal');
+  if (modal) modal.classList.add('active');
+}
+
+function closeImportTimetableModal() {
+  const modal = document.getElementById('importTimetableModal');
+  if (modal) modal.classList.remove('active');
+  resetImportModalState();
+}
+
+function switchImportSourceTab(tab) {
+  const fileBtn = document.getElementById('tabImportFile');
+  const pasteBtn = document.getElementById('tabImportPaste');
+  const filePane = document.getElementById('importSourceFilePane');
+  const pastePane = document.getElementById('importSourcePastePane');
+
+  const isPaste = tab === 'paste';
+  if (fileBtn) fileBtn.classList.toggle('active', !isPaste);
+  if (pasteBtn) pasteBtn.classList.toggle('active', isPaste);
+  if (filePane) filePane.style.display = isPaste ? 'none' : 'block';
+  if (pastePane) pastePane.style.display = isPaste ? 'block' : 'none';
+}
+
+function resetImportModalState() {
+  pendingImportedTimetable = [];
+  pendingMatrixImportState = null;
+  switchImportSourceTab('file');
+
+  const fileInput = document.getElementById('importTimetableFileInput');
+  if (fileInput) fileInput.value = '';
+  const pasteInput = document.getElementById('importPasteTextarea');
+  if (pasteInput) pasteInput.value = '';
+  const matrixCard = document.getElementById('matrixImportOptions');
+  if (matrixCard) matrixCard.style.display = 'none';
+  const startSlotSelect = document.getElementById('matrixStartSlotSelect');
+  if (startSlotSelect) {
+    startSlotSelect.disabled = false;
+    startSlotSelect.title = '';
+  }
+  const titleEl = document.getElementById('importDropzoneTitle');
+  if (titleEl) titleEl.textContent = 'Click to choose file or drag & drop here';
+  const subEl = document.getElementById('importDropzoneSub');
+  if (subEl) subEl.textContent = 'Supports both 7-Column CSV/Excel and Classroom Matrix format (Room + MON–FRI)';
+  const statusEl = document.getElementById('importParseStatus');
+  if (statusEl) {
+    statusEl.style.display = 'none';
+    statusEl.innerHTML = '';
+    statusEl.className = 'import-parse-status';
+  }
+  const previewWrap = document.getElementById('importPreviewWrapper');
+  if (previewWrap) previewWrap.style.display = 'none';
+  const previewBody = document.getElementById('importPreviewBody');
+  if (previewBody) previewBody.innerHTML = '';
+  const confirmBtn = document.getElementById('btnConfirmImportTimetable');
+  if (confirmBtn) confirmBtn.disabled = true;
+}
+
+function showImportSuccessPreview(validEntries, skippedCount = 0, extraNote = '') {
+  const statusEl = document.getElementById('importParseStatus');
+  const previewWrap = document.getElementById('importPreviewWrapper');
+  const previewBody = document.getElementById('importPreviewBody');
+  const confirmBtn = document.getElementById('btnConfirmImportTimetable');
+
+  pendingImportedTimetable = validEntries;
+
+  if (statusEl) {
+    statusEl.style.display = 'flex';
+    statusEl.className = 'import-parse-status success';
+    statusEl.innerHTML = `<i class="fas fa-check-circle"></i> <span>Parsed <b>${validEntries.length}</b> valid lecture slots${skippedCount > 0 ? ` (${skippedCount} incomplete rows skipped)` : ''}${extraNote ? ` • ${escapeHtmlStr(extraNote)}` : ''}. Ready to sync to Firebase!</span>`;
+  }
+
+  if (previewWrap && previewBody) {
+    const previewLimit = 80;
+    const slice = validEntries.slice(0, previewLimit);
+    let rowsHtml = slice.map((item, idx) => {
+      const t = normalizeLectureType(item.lectureType || item.type, item);
+      return `
+      <tr>
+        <td>${idx + 1}</td>
+        <td>${escapeHtmlStr(item.day)}</td>
+        <td>${escapeHtmlStr(item.timeSlot)}</td>
+        <td>${escapeHtmlStr(item.floor)}</td>
+        <td><b>${escapeHtmlStr(item.roomNo)}</b></td>
+        <td>${escapeHtmlStr(item.classDiv)}</td>
+        <td>${escapeHtmlStr(item.subject)}</td>
+        <td><span class="type-badge ${t === 'PR' ? 'pr' : 'th'}">${t}</span></td>
+        <td>${escapeHtmlStr(item.teacherName)}</td>
+      </tr>
+    `;
+    }).join('');
+
+    if (validEntries.length > previewLimit) {
+      rowsHtml += `<tr><td colspan="9" style="text-align:center; font-weight:700; color:#4F46E5; background:#EEF2FF;">... and ${validEntries.length - previewLimit} more slots will be imported</td></tr>`;
+    }
+    previewBody.innerHTML = rowsHtml;
+    previewWrap.style.display = 'block';
+  }
+
+  if (confirmBtn) confirmBtn.disabled = validEntries.length === 0;
+}
+
+function showImportErrorState(message) {
+  const statusEl = document.getElementById('importParseStatus');
+  const previewWrap = document.getElementById('importPreviewWrapper');
+  const confirmBtn = document.getElementById('btnConfirmImportTimetable');
+
+  pendingImportedTimetable = [];
+  if (confirmBtn) confirmBtn.disabled = true;
+  if (previewWrap) previewWrap.style.display = 'none';
+  if (statusEl) {
+    statusEl.style.display = 'flex';
+    statusEl.className = 'import-parse-status error';
+    statusEl.innerHTML = `<i class="fas fa-exclamation-circle"></i> <span>${escapeHtmlStr(message)}</span>`;
+  }
+}
+
+function activateMatrixImportMode(matrixState) {
+  pendingMatrixImportState = matrixState;
+  const matrixCard = document.getElementById('matrixImportOptions');
+  const roomInput = document.getElementById('matrixRoomInput');
+  const floorSelect = document.getElementById('matrixFloorSelect');
+  const classInput = document.getElementById('matrixClassInput');
+  const startSlotSelect = document.getElementById('matrixStartSlotSelect');
+
+  if (roomInput) roomInput.value = matrixState.detectedRoom || '';
+  if (floorSelect && matrixState.detectedRoom) {
+    floorSelect.value = inferFloorFromRoom(matrixState.detectedRoom);
+  }
+  if (classInput && matrixState.detectedClass) {
+    classInput.value = matrixState.detectedClass;
+  }
+  if (startSlotSelect) {
+    const hasExplicitTimes = matrixState.periods && matrixState.periods.every(p => Boolean(p.explicitTimeSlot));
+    startSlotSelect.disabled = hasExplicitTimes;
+    startSlotSelect.title = hasExplicitTimes ? 'Using exact TIME column from your sheet' : '';
+  }
+  if (matrixCard) matrixCard.style.display = 'block';
+  rebuildMatrixPreview();
+}
+
+function rebuildMatrixPreview() {
+  if (!pendingMatrixImportState) return;
+  const roomNo = (document.getElementById('matrixRoomInput') ? document.getElementById('matrixRoomInput').value : '').trim();
+  const floor = document.getElementById('matrixFloorSelect') ? document.getElementById('matrixFloorSelect').value : inferFloorFromRoom(roomNo);
+  const classDiv = (document.getElementById('matrixClassInput') ? document.getElementById('matrixClassInput').value : '').trim() || 'FY';
+  const startSlotIdx = parseInt(document.getElementById('matrixStartSlotSelect') ? document.getElementById('matrixStartSlotSelect').value : '0', 10) || 0;
+  const lectureType = document.getElementById('matrixTypeSelect') ? document.getElementById('matrixTypeSelect').value : 'TH';
+
+  const entries = buildEntriesFromMatrixData(pendingMatrixImportState, roomNo, floor, classDiv, startSlotIdx, lectureType);
+  if (entries.length === 0) {
+    showImportErrorState('Could not extract lecture slots from this Classroom Matrix.');
+    return;
+  }
+  showImportSuccessPreview(entries, 0, `Room ${roomNo || 'N/A'} (${floor})`);
+}
+
+function handleTimetablePasteInput() {
+  const text = document.getElementById('importPasteTextarea') ? document.getElementById('importPasteTextarea').value : '';
+  if (!text.trim()) {
+    pendingMatrixImportState = null;
+    const matrixCard = document.getElementById('matrixImportOptions');
+    if (matrixCard) matrixCard.style.display = 'none';
+    const statusEl = document.getElementById('importParseStatus');
+    if (statusEl) statusEl.style.display = 'none';
+    const previewWrap = document.getElementById('importPreviewWrapper');
+    if (previewWrap) previewWrap.style.display = 'none';
+    const confirmBtn = document.getElementById('btnConfirmImportTimetable');
+    if (confirmBtn) confirmBtn.disabled = true;
+    return;
+  }
+
+  try {
+    const gridRows = parseGridRowsFromDelimitedText(text);
+    const matrix = detectAndParseClassroomMatrix(gridRows);
+    if (matrix) {
+      activateMatrixImportMode(matrix);
+      return;
+    }
+
+    pendingMatrixImportState = null;
+    const matrixCard = document.getElementById('matrixImportOptions');
+    if (matrixCard) matrixCard.style.display = 'none';
+
+    const rawRows = parseDelimitedTimetableText(text);
+    const validEntries = [];
+    let skippedCount = 0;
+    rawRows.forEach(row => {
+      const normalized = normalizeImportedRow(row);
+      if (normalized.day && normalized.timeSlot && (normalized.roomNo || normalized.classDiv || normalized.subject)) {
+        validEntries.push(normalized);
+      } else {
+        skippedCount++;
+      }
+    });
+
+    if (validEntries.length === 0) {
+      throw new Error('Could not recognize pasted format. Paste either a Classroom Matrix (Room + MON–FRI) or 7-column CSV/TSV.');
+    }
+    showImportSuccessPreview(validEntries, skippedCount);
+  } catch (err) {
+    showImportErrorState(err.message);
+  }
+}
+
+function loadRoom214MatrixSample() {
+  const textarea = document.getElementById('importPasteTextarea');
+  if (!textarea) return;
+  textarea.value = [
+    '\tCLASS ROOM TIME TABLE',
+    '',
+    'ROOM NO.\t214',
+    'DAY\tMON\tTUE\tWED\tTHUR\tFRI',
+    'TIME',
+    '09:00 - 10:00\tAMS\tWPD\tBEE\tAMS\tPIC',
+    '\tAnagha Bade\tSamir Mulik\tLipsha .P\tAnagha Bade\tVaishnavi Mane',
+    '10.00-11.00\tBLP\tAMS\tWPD\tPIC\tBLP',
+    '\tPratibha Tambewagh\tAnagha Bade\tSamir Mulik\tVaishnavi Mane\tPratibha Tambewagh',
+    '11.00-12.00\tWPD\tBEE\tBEE\tBEE\tPIC',
+    '\tSamir Mulik\tLipsha .P\tLipsha .P\tLipsha .P\tVaishnavi Mane',
+    '12.30-01.30\tPIC\tPIC\tAMS\tBEE\tBEE',
+    '\tVaishnavi Mane\tVaishnavi Mane\tAnagha Bade\tLipsha .P\tLipsha .P',
+    '01.30-02.30\tPIC\tWPD\tPIC\tBLP\tBEE',
+    '\tVaishnavi Mane\tSamir Mulik\tVaishnavi Mane\tPratibha Tambewagh\tLipsha .P'
+  ].join('\n');
+  handleTimetablePasteInput();
+}
+
+function initTimetableImportDropzone() {
+  const dropzone = document.getElementById('importTimetableDropzone');
+  if (!dropzone || dropzone.dataset.bound === 'true') return;
+  dropzone.dataset.bound = 'true';
+
+  ['dragenter', 'dragover'].forEach(evtName => {
+    dropzone.addEventListener(evtName, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropzone.classList.add('dragover');
+    });
+  });
+
+  ['dragleave', 'drop'].forEach(evtName => {
+    dropzone.addEventListener(evtName, (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropzone.classList.remove('dragover');
+    });
+  });
+
+  dropzone.addEventListener('drop', (e) => {
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) processTimetableImportFile(file);
+  });
+}
+
+function handleTimetableFileInputChange(e) {
+  const file = e.target && e.target.files && e.target.files[0];
+  if (file) processTimetableImportFile(file);
+}
+
+async function processTimetableImportFile(file) {
+  const confirmBtn = document.getElementById('btnConfirmImportTimetable');
+  const titleEl = document.getElementById('importDropzoneTitle');
+  const subEl = document.getElementById('importDropzoneSub');
+  const matrixCard = document.getElementById('matrixImportOptions');
+
+  if (titleEl) titleEl.textContent = `Selected: ${file.name}`;
+  if (subEl) subEl.textContent = `${(file.size / 1024).toFixed(1)} KB`;
+
+  pendingImportedTimetable = [];
+  pendingMatrixImportState = null;
+  if (matrixCard) matrixCard.style.display = 'none';
+  if (confirmBtn) confirmBtn.disabled = true;
+
+  try {
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    let rawRows = [];
+
+    if (ext === 'xlsx' || ext === 'xls') {
+      if (typeof XLSX === 'undefined') {
+        throw new Error('Excel parser library is not loaded (check internet connection) or paste directly using the "Paste Excel / Classroom Matrix" tab.');
+      }
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+      const gridRows = XLSX.utils.sheet_to_json(firstSheet, { header: 1, defval: '' });
+      const matrix = detectAndParseClassroomMatrix(gridRows);
+      if (matrix) {
+        activateMatrixImportMode(matrix);
+        return;
+      }
+      rawRows = XLSX.utils.sheet_to_json(firstSheet, { defval: '' });
+    } else if (ext === 'json' || ext === 'js') {
+      const text = await file.text();
+      rawRows = parseJsonTimetableText(text);
+    } else {
+      const text = await file.text();
+      const gridRows = parseGridRowsFromDelimitedText(text);
+      const matrix = detectAndParseClassroomMatrix(gridRows);
+      if (matrix) {
+        activateMatrixImportMode(matrix);
+        return;
+      }
+      rawRows = parseDelimitedTimetableText(text);
+    }
+
+    const validEntries = [];
+    let skippedCount = 0;
+    rawRows.forEach(row => {
+      const normalized = normalizeImportedRow(row);
+      if (normalized.day && normalized.timeSlot && (normalized.roomNo || normalized.classDiv || normalized.subject)) {
+        validEntries.push(normalized);
+      } else {
+        skippedCount++;
+      }
+    });
+
+    if (validEntries.length === 0) {
+      throw new Error('No valid timetable rows found. Ensure headers include Day, TimeSlot, Floor, RoomNo, Class, Subject, Teacher.');
+    }
+
+    showImportSuccessPreview(validEntries, skippedCount);
+  } catch (err) {
+    console.error('Timetable import parse error:', err);
+    showImportErrorState(err.message);
+  }
+}
+
+function downloadSampleTimetableCsv() {
+  const sampleLines = [
+    'Day,TimeSlot,Floor,RoomNo,Class,Subject,Teacher,Type',
+    'Monday,09:00 AM - 10:00 AM,Third Floor,313,TYCM1,OSY,MR. MITHUN MHATRE,TH',
+    'Monday,10:00 AM - 11:00 AM,Fourth Floor,408,FYCM-3,BMS,MRS. PUSHPA KOSHI,TH',
+    'Tuesday,11:00 AM - 12:00 PM,Ground Floor,WORKSHOP,FYME (Batch A),WPC,MR. RAJESH DHANE,PR'
+  ];
+  const blob = new Blob([sampleLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'Timetable_Sample_Template.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+async function confirmImportTimetable() {
+  if (!pendingImportedTimetable || pendingImportedTimetable.length === 0) return;
+
+  const btn = document.getElementById('btnConfirmImportTimetable');
+  const oldHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Syncing to Firebase...';
+  }
+
+  try {
+    const finalEntries = [...masterTimetableEntries, ...pendingImportedTimetable];
+
+    await syncTimetableArrayToFirestore(finalEntries);
+    masterTimetableEntries = finalEntries;
+
+    const importedCount = pendingImportedTimetable.length;
+    closeImportTimetableModal();
+    resetTimetableFilters();
+    renderDashboard();
+    showLiveToast(
+      'Timetable Imported',
+      `Added ${importedCount} slots (Total: ${finalEntries.length}) live to Firebase!`,
+      'success'
+    );
+  } catch (err) {
+    console.error('Import timetable Firestore error:', err);
+    alert('Error importing timetable to Firebase: ' + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = oldHtml;
+    }
+  }
+}
+
+async function markAllTimetableAsTH() {
+  if (!masterTimetableEntries || masterTimetableEntries.length === 0) {
+    showLiveToast('No Slots Found', 'Master Timetable is currently empty.', 'warning');
+    return;
+  }
+  if (!confirm(`Mark ALL ${masterTimetableEntries.length} current timetable slots in Firebase as TH (Theory)?`)) {
+    return;
+  }
+
+  try {
+    masterTimetableEntries = masterTimetableEntries.map(entry => ({
+      ...entry,
+      lectureType: 'TH'
+    }));
+    await syncTimetableArrayToFirestore(masterTimetableEntries);
+    renderTimetableTable();
+    renderDashboard();
+    showLiveToast('Updated to TH', `Marked all ${masterTimetableEntries.length} timetable slots as TH (Theory) in Firebase!`, 'success');
+  } catch (err) {
+    console.error('Mark all TH error:', err);
+    alert('Error updating slots to TH in Firebase: ' + err.message);
+  }
+}
+
+function openDeleteAllTimetableModal() {
+  const modal = document.getElementById('deleteAllTimetableModal');
+  const countSpan = document.getElementById('deleteAllSlotCount');
+  const checkbox = document.getElementById('confirmDeleteAllCheckbox');
+  const btn = document.getElementById('btnConfirmDeleteAllTimetable');
+
+  if (countSpan) countSpan.textContent = masterTimetableEntries.length;
+  if (checkbox) checkbox.checked = false;
+  if (btn) btn.disabled = true;
+  if (modal) modal.classList.add('active');
+}
+
+function closeDeleteAllTimetableModal() {
+  const modal = document.getElementById('deleteAllTimetableModal');
+  if (modal) modal.classList.remove('active');
+}
+
+function toggleDeleteAllConfirmBtn() {
+  const checkbox = document.getElementById('confirmDeleteAllCheckbox');
+  const btn = document.getElementById('btnConfirmDeleteAllTimetable');
+  if (btn) btn.disabled = !(checkbox && checkbox.checked);
+}
+
+async function confirmDeleteAllTimetable() {
+  const btn = document.getElementById('btnConfirmDeleteAllTimetable');
+  const oldHtml = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Deleting from Firebase...';
+  }
+
+  try {
+    const previousCount = masterTimetableEntries.length;
+    const extraDeleted = await deleteExtraTimetableDocsInFirestore();
+    await syncTimetableArrayToFirestore([], { entries: [], cleared: true });
+
+    masterTimetableEntries = [];
+    closeDeleteAllTimetableModal();
+    populateRoomFilterDropdown();
+    renderTimetableTable();
+    renderDashboard();
+
+    showLiveToast(
+      'Old Timetable Deleted',
+      `Cleared ${previousCount} old timetable slots${extraDeleted > 0 ? ` and ${extraDeleted} extra documents` : ''} from Firebase Firestore!`,
+      'warning'
+    );
+  } catch (err) {
+    console.error('Delete all timetable Firestore error:', err);
+    alert('Error deleting old timetable from Firebase: ' + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = oldHtml;
+    }
+  }
+}
+
 /* ==========================================================================
    7. LIVE AUDIO SYNTHESIS & TOAST ENGINE
    ========================================================================== */
@@ -2079,7 +4780,7 @@ function playAlertSound() {
     const AudioContext = window.AudioContext || window.webkitAudioContext;
     if (!AudioContext) return;
     const ctx = new AudioContext();
-    
+
     const osc1 = ctx.createOscillator();
     const gain1 = ctx.createGain();
     osc1.type = 'sawtooth';
@@ -2115,6 +4816,25 @@ function showLiveToast(title, check, type = 'danger') {
     container.firstElementChild.remove();
   }
 
+  const iconClass = type === 'success'
+    ? 'fas fa-check-circle'
+    : type === 'warning'
+      ? 'fas fa-exclamation-triangle'
+      : 'fas fa-exclamation-circle';
+
+  const bodyContent = typeof check === 'string'
+    ? `<div class="toast-main-details"><div class="toast-message-text">${escapeHtmlStr(check)}</div></div>`
+    : `
+      <div class="toast-main-details">
+        <div class="toast-room-tag">Room ${escapeHtmlStr(check.classRoom || 'N/A')} • ${escapeHtmlStr(check.className || 'Class')}</div>
+        <div class="toast-subject-title">📖 ${escapeHtmlStr(check.subject || 'Subject')}</div>
+        <div class="toast-teacher-text"><i class="fas fa-chalkboard-teacher"></i> ${escapeHtmlStr(check.lecturerName || 'Teacher')}</div>
+      </div>
+      <div class="toast-inspector-footer">
+        <i class="fas fa-user-shield"></i> Inspector: <b>${escapeHtmlStr(check.checkedBy || 'Floor Inspector')}</b>
+      </div>
+    `;
+
   const toast = document.createElement('div');
   toast.className = `toast-premium ${type}`;
   toast.innerHTML = `
@@ -2122,19 +4842,12 @@ function showLiveToast(title, check, type = 'danger') {
     <div class="toast-body">
       <div class="toast-header-line">
         <div class="toast-title-badge">
-          <i class="fas fa-exclamation-circle"></i>
-          <span>${title}</span>
+          <i class="${iconClass}"></i>
+          <span>${escapeHtmlStr(title)}</span>
         </div>
         <button type="button" class="toast-close-btn" onclick="this.closest('.toast-premium').remove()">&times;</button>
       </div>
-      <div class="toast-main-details">
-        <div class="toast-room-tag">Room ${check.classRoom || 'N/A'} • ${check.className || 'Class'}</div>
-        <div class="toast-subject-title">📖 ${check.subject || 'Subject'}</div>
-        <div class="toast-teacher-text"><i class="fas fa-chalkboard-teacher"></i> ${check.lecturerName || 'Teacher'}</div>
-      </div>
-      <div class="toast-inspector-footer">
-        <i class="fas fa-user-shield"></i> Inspector: <b>${check.checkedBy || 'Floor Inspector'}</b>
-      </div>
+      ${bodyContent}
     </div>
   `;
   container.appendChild(toast);

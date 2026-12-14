@@ -3,19 +3,25 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>BVIT Lecture Check - Master Admin Portal</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="BVIT Check">
+  <meta name="theme-color" content="#0D47A1">
+  <title>BVIT Lecture Check - Master Portal</title>
   <link rel="icon" type="image/png" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎓</text></svg>">
   
   <!-- FontAwesome 6 Pro CDN -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
   
   <!-- Master Stylesheet -->
-  <link rel="stylesheet" href="style.css" onerror="this.onerror=null;this.href='css/style.css';">
+  <link rel="stylesheet" href="style.css?v=20261214_11" onerror="this.onerror=null;this.href='css/style.css?v=20261214_11';">
 
   <!-- Firebase Web SDK (v10 Compat) -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+  <!-- SheetJS (Optional Excel .xlsx/.xls import support; CSV/TSV/JSON work offline) -->
+  <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 </head>
 <body>
 
@@ -55,17 +61,26 @@
           <span class="brand-text">BVIT <b>LectureCheck</b></span>
         </div>
 
+        <div class="auth-role-tabs" id="authRoleTabs">
+          <button type="button" class="auth-role-tab" data-role="CHECKER" onclick="switchLoginRole('CHECKER')">
+            <i class="fas fa-user-check"></i> <span>Floor Inspector</span>
+          </button>
+          <button type="button" class="auth-role-tab active" data-role="ADMIN" onclick="switchLoginRole('ADMIN')">
+            <i class="fas fa-user-shield"></i> <span>Administrator</span>
+          </button>
+        </div>
+
         <div class="auth-form-heading">
-          <h1 class="welcome-title">Welcome Back, Admin!</h1>
-          <p class="welcome-sub">Sign in to access your master inspection dashboard</p>
+          <h1 class="welcome-title" id="authWelcomeTitle">Welcome Back, Admin!</h1>
+          <p class="welcome-sub" id="authWelcomeSub">Sign in to access your master inspection dashboard</p>
         </div>
 
         <form id="loginForm" class="split-auth-form" autocomplete="off">
           
           <div class="form-control-box">
-            <label class="sr-only">Email ID</label>
+            <label class="sr-only">Email ID or Mobile</label>
             <div class="input-container">
-              <input type="email" id="emailInput" class="split-input" placeholder="Enter your Email ID" autocomplete="off" required>
+              <input type="text" inputmode="email" id="emailInput" class="split-input" placeholder="Enter your Email ID" autocomplete="off" required>
             </div>
           </div>
 
@@ -130,7 +145,7 @@
           </div>
           <div>
             <div class="sidebar-title">BVIT Check</div>
-            <div class="sidebar-subtitle">Admin Workspace</div>
+            <div class="sidebar-subtitle" id="sidebarRoleSubtitle">Admin Workspace</div>
           </div>
         </div>
         <button type="button" class="btn-sidebar-close" id="btnSidebarClose" aria-label="Close Sidebar">
@@ -142,32 +157,38 @@
         <li>
           <button class="nav-item-btn active" data-section="dashboard">
             <i class="fas fa-th-large"></i>
-            <span>Live Dashboard</span>
+            <span id="navDashboardLabel">Live Dashboard</span>
           </button>
         </li>
         <li>
           <button class="nav-item-btn" data-section="reports">
             <i class="fas fa-file-invoice"></i>
-            <span>Official Reports</span>
+            <span id="navReportsLabel">Official Reports</span>
           </button>
         </li>
-        <li>
+        <li id="sidebarAdminOnlyTimetable">
           <button class="nav-item-btn" data-section="timetable">
             <i class="fas fa-calendar-alt"></i>
             <span>Master Timetable</span>
           </button>
         </li>
-        <li>
+        <li id="sidebarAdminOnlyCheckers">
           <button class="nav-item-btn" data-section="checkers">
             <i class="fas fa-users-cog"></i>
             <span>Floor Inspectors</span>
+          </button>
+        </li>
+        <li id="sidebarCheckerProfileItem" style="display: none;">
+          <button class="nav-item-btn" data-section="profile">
+            <i class="fas fa-id-badge"></i>
+            <span>My Profile</span>
           </button>
         </li>
       </ul>
 
       <div class="sidebar-footer">
         <div class="admin-profile">
-          <div class="admin-avatar">AD</div>
+          <div class="admin-avatar" id="sidebarUserAvatar">AD</div>
           <div class="admin-info">
             <div class="name" id="adminNameDisplay">Administrator</div>
             <div class="role" id="adminRoleDisplay">admin@bvit.edu</div>
@@ -225,11 +246,14 @@
              PANEL 1: LIVE DASHBOARD
              ================================================================== -->
         <section id="panel-dashboard" class="tab-panel active">
+
+          <!-- Checker Inspector Hero Banner (Visible ONLY in CHECKER mode) -->
+          <div id="checkerWorkspaceBanner" class="checker-banner-card" style="display: none;"></div>
           
           <!-- Summary KPI Cards Grid -->
           <div class="stats-grid">
             
-            <div class="stat-card total">
+            <div class="stat-card total clickable" data-stat-filter="ALL" onclick="handleStatCardClick('ALL')" title="Show all scheduled lectures">
               <div class="stat-top">
                 <span class="stat-label">Total Expected</span>
                 <div class="stat-icon-box"><i class="fas fa-layer-group"></i></div>
@@ -239,7 +263,7 @@
               <div class="progress-track"><div class="progress-bar" style="width: 100%;"></div></div>
             </div>
 
-            <div class="stat-card taken">
+            <div class="stat-card taken clickable" data-stat-filter="TAKEN" onclick="handleStatCardClick('TAKEN')" title="Filter Lectures Taken">
               <div class="stat-top">
                 <span class="stat-label">Lectures Taken</span>
                 <div class="stat-icon-box"><i class="fas fa-check-circle"></i></div>
@@ -249,7 +273,7 @@
               <div class="progress-track"><div class="progress-bar" id="barTaken" style="width: 0%;"></div></div>
             </div>
 
-            <div class="stat-card not-taken">
+            <div class="stat-card not-taken clickable" data-stat-filter="NOT_TAKEN" onclick="handleStatCardClick('NOT_TAKEN')" title="Filter Not Taken lectures">
               <div class="stat-top">
                 <span class="stat-label">Not Taken (Missed)</span>
                 <div class="stat-icon-box"><i class="fas fa-times-circle"></i></div>
@@ -259,7 +283,7 @@
               <div class="progress-track"><div class="progress-bar" id="barNotTaken" style="width: 0%;"></div></div>
             </div>
 
-            <div class="stat-card pending">
+            <div class="stat-card pending clickable" data-stat-filter="PENDING" onclick="handleStatCardClick('PENDING')" title="Filter Pending lectures">
               <div class="stat-top">
                 <span class="stat-label">Pending Checks</span>
                 <div class="stat-icon-box"><i class="fas fa-hourglass-half"></i></div>
@@ -271,17 +295,26 @@
 
           </div>
 
-          <!-- BVIT Accurate 3-Floor Filter & Controls Bar -->
-          <div class="filter-suite-card single-row-suite">
+          <!-- Checker Quick Filter & Search Bar (Visible ONLY in CHECKER mode) -->
+          <div id="checkerQuickFiltersBar" class="checker-filters-bar" style="display: none;"></div>
+
+          <!-- BVIT Accurate Floor Filter & Controls Bar (Admin Mode) -->
+          <div class="filter-suite-card single-row-suite" id="adminDashboardControls">
             
             <div class="filter-top-row">
-              <!-- Floor Tabs (Only BVIT Actual Floors: Ground, 3rd, 4th) -->
+              <!-- Floor Tabs (All BVIT Floors) -->
               <div class="floor-tabs-bar" id="floorTabsContainer">
                 <button type="button" class="floor-tab-btn active" data-floor="ALL">
                   <i class="fas fa-layer-group"></i> All Floors
                 </button>
                 <button type="button" class="floor-tab-btn" data-floor="Ground Floor">
                   <i class="fas fa-flask"></i> Ground Floor (Labs & W/S)
+                </button>
+                <button type="button" class="floor-tab-btn" data-floor="First Floor">
+                  <i class="fas fa-cube"></i> First Floor
+                </button>
+                <button type="button" class="floor-tab-btn" data-floor="Second Floor">
+                  <i class="fas fa-cube"></i> Second Floor
                 </button>
                 <button type="button" class="floor-tab-btn" data-floor="Third Floor">
                   <i class="fas fa-cube"></i> Third Floor
@@ -348,36 +381,24 @@
                       <div class="item-left"><i class="fas fa-clock"></i> <span>All Time Slots</span></div>
                       <i class="fas fa-check check-icon"></i>
                     </div>
-                    <div class="dropdown-item" data-val="1" onclick="handleCustomSlotSelect('1', 'Slot 1 (08:25 AM - 09:25 AM)')">
-                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 1 (08:25 AM - 09:25 AM)</span></div>
+                    <div class="dropdown-item" data-val="1" onclick="handleCustomSlotSelect('1', 'Slot 1 (09:00 AM - 10:00 AM)')">
+                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 1 (09:00 AM - 10:00 AM)</span></div>
                       <i class="fas fa-check check-icon"></i>
                     </div>
-                    <div class="dropdown-item" data-val="2" onclick="handleCustomSlotSelect('2', 'Slot 2 (09:25 AM - 10:25 AM)')">
-                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 2 (09:25 AM - 10:25 AM)</span></div>
+                    <div class="dropdown-item" data-val="2" onclick="handleCustomSlotSelect('2', 'Slot 2 (10:00 AM - 11:00 AM)')">
+                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 2 (10:00 AM - 11:00 AM)</span></div>
                       <i class="fas fa-check check-icon"></i>
                     </div>
-                    <div class="dropdown-item" data-val="3" onclick="handleCustomSlotSelect('3', 'Slot 3 (10:30 AM - 11:30 AM)')">
-                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 3 (10:30 AM - 11:30 AM)</span></div>
+                    <div class="dropdown-item" data-val="3" onclick="handleCustomSlotSelect('3', 'Slot 3 (11:00 AM - 12:00 PM)')">
+                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 3 (11:00 AM - 12:00 PM)</span></div>
                       <i class="fas fa-check check-icon"></i>
                     </div>
-                    <div class="dropdown-item" data-val="4" onclick="handleCustomSlotSelect('4', 'Slot 4 (11:30 AM - 12:30 PM)')">
-                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 4 (11:30 AM - 12:30 PM)</span></div>
+                    <div class="dropdown-item" data-val="4" onclick="handleCustomSlotSelect('4', 'Slot 4 (12:30 PM - 01:30 PM)')">
+                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 4 (12:30 PM - 01:30 PM)</span></div>
                       <i class="fas fa-check check-icon"></i>
                     </div>
-                    <div class="dropdown-item" data-val="5" onclick="handleCustomSlotSelect('5', 'Slot 5 (12:50 PM - 01:50 PM)')">
-                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 5 (12:50 PM - 01:50 PM)</span></div>
-                      <i class="fas fa-check check-icon"></i>
-                    </div>
-                    <div class="dropdown-item" data-val="6" onclick="handleCustomSlotSelect('6', 'Slot 6 (01:50 PM - 02:50 PM)')">
-                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 6 (01:50 PM - 02:50 PM)</span></div>
-                      <i class="fas fa-check check-icon"></i>
-                    </div>
-                    <div class="dropdown-item" data-val="7" onclick="handleCustomSlotSelect('7', 'Slot 7 (02:55 PM - 03:55 PM)')">
-                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 7 (02:55 PM - 03:55 PM)</span></div>
-                      <i class="fas fa-check check-icon"></i>
-                    </div>
-                    <div class="dropdown-item" data-val="8" onclick="handleCustomSlotSelect('8', 'Slot 8 (03:55 PM - 04:55 PM)')">
-                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 8 (03:55 PM - 04:55 PM)</span></div>
+                    <div class="dropdown-item" data-val="5" onclick="handleCustomSlotSelect('5', 'Slot 5 (01:30 PM - 02:30 PM)')">
+                      <div class="item-left"><i class="fas fa-history"></i> <span>Slot 5 (01:30 PM - 02:30 PM)</span></div>
                       <i class="fas fa-check check-icon"></i>
                     </div>
                   </div>
@@ -460,12 +481,16 @@
                       <div class="item-left"><i class="fas fa-times-circle" style="color: #EF4444;"></i> <span>Not Taken Only</span></div>
                       <i class="fas fa-check check-icon"></i>
                     </div>
+                    <div class="dropdown-item" data-val="PENDING" onclick="handleCustomReportStatusSelect('PENDING', '⏳ Pending Only')">
+                      <div class="item-left"><i class="fas fa-hourglass-half" style="color: #F59E0B;"></i> <span>Pending Only</span></div>
+                      <i class="fas fa-check check-icon"></i>
+                    </div>
                   </div>
                 </div>
               </div>
 
               <!-- 4. Custom Inspector Dropdown -->
-              <div class="filter-item-wrapper">
+              <div class="filter-item-wrapper" id="reportInspectorFilterWrap">
                 <label class="filter-item-label"><i class="fas fa-user-shield text-primary"></i> Floor Inspector</label>
                 <div class="custom-dropdown-container" id="customReportCheckerDropdown">
                   <div class="dropdown-trigger-btn" onclick="toggleCustomMenu('customReportCheckerDropdown')">
@@ -504,6 +529,9 @@
                 <button type="button" class="btn-action-excel" onclick="exportReportsToCSV()">
                   <i class="fas fa-file-excel"></i> Export Excel (CSV)
                 </button>
+                <button type="button" class="btn-danger-tt" id="btnDeleteReportsBulk" onclick="openDeleteReportsModal()" style="height: 40px;">
+                  <i class="fas fa-trash-alt"></i> <span>Delete Reports (Firebase)</span>
+                </button>
               </div>
 
               <div class="reports-actions-right">
@@ -527,12 +555,13 @@
                     <th style="text-align: center; width: 70px;">Room</th>
                     <th>Class / Div</th>
                     <th>Subject</th>
+                    <th style="text-align: center; width: 70px;">Type</th>
                     <th>Teacher Name</th>
                     <th>Time Slot</th>
                     <th style="text-align: center; width: 90px;">Status</th>
                     <th>Checked By</th>
                     <th>Remark</th>
-                    <th style="text-align: center; width: 95px;">Memo Action</th>
+                    <th style="text-align: center; width: 150px;">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="reportsTableBody">
@@ -617,6 +646,14 @@
                       <div class="item-left"><i class="fas fa-flask"></i> <span>Ground Floor (Labs & W/S)</span></div>
                       <i class="fas fa-check check-icon"></i>
                     </div>
+                    <div class="dropdown-item" data-val="First Floor" onclick="handleCustomFloorSelect('First Floor', 'First Floor')">
+                      <div class="item-left"><i class="fas fa-cube"></i> <span>First Floor</span></div>
+                      <i class="fas fa-check check-icon"></i>
+                    </div>
+                    <div class="dropdown-item" data-val="Second Floor" onclick="handleCustomFloorSelect('Second Floor', 'Second Floor')">
+                      <div class="item-left"><i class="fas fa-cube"></i> <span>Second Floor</span></div>
+                      <i class="fas fa-check check-icon"></i>
+                    </div>
                     <div class="dropdown-item" data-val="Third Floor" onclick="handleCustomFloorSelect('Third Floor', 'Third Floor')">
                       <div class="item-left"><i class="fas fa-cube"></i> <span>Third Floor</span></div>
                       <i class="fas fa-check check-icon"></i>
@@ -681,7 +718,56 @@
                 </div>
               </div>
 
-              <!-- 4. Smart Search Input -->
+              <!-- 4. Custom Room Dropdown -->
+              <div class="filter-item-wrapper">
+                <label class="filter-item-label"><i class="fas fa-door-open text-primary"></i> Select Room</label>
+                <div class="custom-dropdown-container" id="customRoomDropdown">
+                  <div class="dropdown-trigger-btn" onclick="toggleCustomMenu('customRoomDropdown')">
+                    <div class="dropdown-val-box">
+                      <i class="fas fa-door-open trigger-icon"></i>
+                      <span class="dropdown-current-text" id="selectedRoomText">All Rooms</span>
+                    </div>
+                    <i class="fas fa-chevron-down dropdown-arrow-icon"></i>
+                  </div>
+                  <div class="dropdown-floating-menu" id="customRoomDropdownMenu" style="max-height: 280px; overflow-y: auto;">
+                    <div class="dropdown-item active" data-val="ALL" onclick="handleCustomRoomSelect('ALL', 'All Rooms')">
+                      <div class="item-left"><i class="fas fa-border-all"></i> <span>All Rooms</span></div>
+                      <i class="fas fa-check check-icon"></i>
+                    </div>
+                    <!-- Dynamically populated unique rooms -->
+                  </div>
+                </div>
+              </div>
+
+              <!-- 5. Custom Type (TH / PR) Dropdown -->
+              <div class="filter-item-wrapper">
+                <label class="filter-item-label"><i class="fas fa-tag text-primary"></i> Lecture Type</label>
+                <div class="custom-dropdown-container" id="customTypeDropdown">
+                  <div class="dropdown-trigger-btn" onclick="toggleCustomMenu('customTypeDropdown')">
+                    <div class="dropdown-val-box">
+                      <i class="fas fa-tag trigger-icon"></i>
+                      <span class="dropdown-current-text" id="selectedTypeText">All (TH &amp; PR)</span>
+                    </div>
+                    <i class="fas fa-chevron-down dropdown-arrow-icon"></i>
+                  </div>
+                  <div class="dropdown-floating-menu">
+                    <div class="dropdown-item active" data-val="ALL" onclick="handleCustomTypeSelect('ALL', 'All (TH &amp; PR)')">
+                      <div class="item-left"><i class="fas fa-layer-group"></i> <span>All (TH &amp; PR)</span></div>
+                      <i class="fas fa-check check-icon"></i>
+                    </div>
+                    <div class="dropdown-item" data-val="TH" onclick="handleCustomTypeSelect('TH', 'TH (Theory Only)')">
+                      <div class="item-left"><i class="fas fa-book"></i> <span>TH (Theory Only)</span></div>
+                      <i class="fas fa-check check-icon"></i>
+                    </div>
+                    <div class="dropdown-item" data-val="PR" onclick="handleCustomTypeSelect('PR', 'PR (Practical Only)')">
+                      <div class="item-left"><i class="fas fa-flask"></i> <span>PR (Practical Only)</span></div>
+                      <i class="fas fa-check check-icon"></i>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 6. Smart Search Input -->
               <div class="filter-item-wrapper search-grow">
                 <label class="filter-item-label"><i class="fas fa-search text-primary"></i> Search Schedule</label>
                 <div class="search-box-enhanced tt-search-box">
@@ -691,8 +777,20 @@
                 </div>
               </div>
 
-              <!-- 4. Reset & Push to Cloud Buttons -->
-              <div class="filter-actions-wrapper" style="align-self: flex-end; display: flex; gap: 8px;">
+              <!-- Filter Actions: Add Slot, Import, Delete All, Reset & Push to Cloud Buttons -->
+              <div class="filter-actions-wrapper" style="align-self: flex-end; display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn-primary" onclick="openAddTimetableModal()" style="height: 44px; padding: 0 16px; font-weight: 700; font-size: 13px; white-space: nowrap; background: #059669; border-color: #059669;">
+                  <i class="fas fa-plus-circle"></i> <span>+ Add Lecture Slot</span>
+                </button>
+                <button type="button" class="btn-import-tt" onclick="openImportTimetableModal()">
+                  <i class="fas fa-file-import"></i> <span>Import New Timetable</span>
+                </button>
+                <button type="button" class="btn-mark-th" onclick="markAllTimetableAsTH()" title="Mark all current timetable slots in Firebase as Theory (TH)">
+                  <i class="fas fa-check-double"></i> <span>Mark All as TH</span>
+                </button>
+                <button type="button" class="btn-danger-tt" onclick="openDeleteAllTimetableModal()">
+                  <i class="fas fa-trash-alt"></i> <span>Delete Old Timetable</span>
+                </button>
                 <button type="button" class="btn-filter-reset" onclick="resetTimetableFilters()" style="height: 44px; padding: 0 16px; font-weight: 700;">
                   <i class="fas fa-undo-alt"></i> Reset
                 </button>
@@ -731,8 +829,9 @@
                     <th style="text-align: center; width: 70px;">Room No</th>
                     <th>Class / Div</th>
                     <th>Subject</th>
+                    <th style="text-align: center; width: 70px;">Type</th>
                     <th>Teacher Name</th>
-                    <th style="text-align: center; width: 90px;">Edit Action</th>
+                    <th style="text-align: center; width: 140px;">Actions</th>
                   </tr>
                 </thead>
                 <tbody id="timetableTableBody">
@@ -757,9 +856,16 @@
             </button>
           </div>
 
-          <div class="stats-grid" id="checkersGrid">
+          <div class="stats-grid checkers-grid" id="checkersGrid">
             <!-- Populated by JS -->
           </div>
+        </section>
+
+        <!-- ==================================================================
+             PANEL 5: CHECKER PROFILE & PASSWORD MANAGEMENT
+             ================================================================== -->
+        <section id="panel-profile" class="tab-panel">
+          <div id="checkerProfileContainer"></div>
         </section>
 
       </div>
@@ -778,7 +884,7 @@
         <h3 class="modal-title">Register New Floor Inspector</h3>
         <button class="btn-close-modal" onclick="closeAddCheckerModal()">&times;</button>
       </div>
-      <form onsubmit="saveNewChecker(event)">
+      <form id="addCheckerForm" onsubmit="saveNewChecker(event)">
         <div class="input-group" style="margin-bottom: 14px;">
           <label class="input-label">Full Name</label>
           <input type="text" id="chkName" class="input-field" placeholder="e.g. Prof. Ajinkya Chavan" required>
@@ -796,6 +902,8 @@
           <select id="chkFloor" class="input-field" style="padding-left: 14px;">
             <option value="All Floors">All Floors</option>
             <option value="Ground Floor (Labs & W/S)">Ground Floor (Labs & W/S)</option>
+            <option value="First Floor">First Floor</option>
+            <option value="Second Floor">Second Floor</option>
             <option value="Third Floor">Third Floor</option>
             <option value="Fourth Floor">Fourth Floor</option>
           </select>
@@ -807,6 +915,59 @@
         <button type="submit" class="btn-primary">
           <i class="fas fa-save"></i> Save Inspector Account
         </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edit Inspector Modal -->
+  <div class="modal-overlay" id="editCheckerModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fas fa-user-edit text-primary"></i> Edit Floor Inspector</h3>
+        <button type="button" class="btn-close-modal" onclick="closeEditCheckerModal()">&times;</button>
+      </div>
+      <form id="editCheckerForm" onsubmit="saveEditedChecker(event)">
+        <input type="hidden" id="editChkDocId">
+        <div class="input-group" style="margin-bottom: 14px;">
+          <label class="input-label">Full Name</label>
+          <input type="text" id="editChkName" class="input-field" placeholder="e.g. Prof. Ajinkya Chavan" required>
+        </div>
+        <div class="input-group" style="margin-bottom: 14px;">
+          <label class="input-label">Login Email ID</label>
+          <input type="email" id="editChkEmail" class="input-field" placeholder="e.g. ajinkya@bvit.edu" required>
+        </div>
+        <div class="input-group" style="margin-bottom: 14px;">
+          <label class="input-label">Mobile Number</label>
+          <input type="tel" id="editChkMobile" class="input-field" placeholder="e.g. 9876543210" required>
+        </div>
+        <div class="input-group" style="margin-bottom: 14px;">
+          <label class="input-label">Assigned Floor</label>
+          <select id="editChkFloor" class="input-field" style="padding-left: 14px;" required>
+            <option value="All Floors">All Floors</option>
+            <option value="Ground Floor (Labs & W/S)">Ground Floor (Labs & W/S)</option>
+            <option value="First Floor">First Floor</option>
+            <option value="Second Floor">Second Floor</option>
+            <option value="Third Floor">Third Floor</option>
+            <option value="Fourth Floor">Fourth Floor</option>
+          </select>
+        </div>
+        <div class="input-group" style="margin-bottom: 20px;">
+          <label class="input-label">Password</label>
+          <input type="text" id="editChkPass" class="input-field" placeholder="Enter password" required>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+          <button type="button" class="btn-table-delete" onclick="deleteCurrentEditChecker()" style="height: 42px; padding: 0 16px;">
+            <i class="fas fa-trash-alt"></i> Delete Inspector
+          </button>
+          <div style="display: flex; gap: 10px;">
+            <button type="button" class="btn-filter-reset" onclick="closeEditCheckerModal()" style="height: 42px;">
+              Cancel
+            </button>
+            <button type="submit" id="btnSaveEditedChecker" class="btn-primary" style="padding: 10px 22px;">
+              <i class="fas fa-save"></i> <span>Save Changes</span>
+            </button>
+          </div>
+        </div>
       </form>
     </div>
   </div>
@@ -837,6 +998,8 @@
             <label class="input-label">Floor</label>
             <select id="editFloor" class="input-field" style="padding-left: 12px;" required>
               <option value="Ground Floor">Ground Floor</option>
+              <option value="First Floor">First Floor</option>
+              <option value="Second Floor">Second Floor</option>
               <option value="Third Floor">Third Floor</option>
               <option value="Fourth Floor">Fourth Floor</option>
             </select>
@@ -846,7 +1009,7 @@
         <div style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; margin-bottom: 12px;">
           <div class="input-group">
             <label class="input-label">Time Slot</label>
-            <input type="text" id="editTimeSlot" class="input-field" placeholder="e.g. 02:55 PM - 03:55 PM" required>
+            <input type="text" id="editTimeSlot" class="input-field" placeholder="e.g. 09:00 AM - 10:00 AM" required>
           </div>
           <div class="input-group">
             <label class="input-label">Room No</label>
@@ -865,17 +1028,403 @@
           </div>
         </div>
 
-        <div class="input-group" style="margin-bottom: 22px;">
-          <label class="input-label">Teacher Name</label>
-          <input type="text" id="editTeacherName" class="input-field" placeholder="e.g. Mr. MILIND PATIL" required>
+        <div style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px; margin-bottom: 22px;">
+          <div class="input-group">
+            <label class="input-label">Teacher Name</label>
+            <input type="text" id="editTeacherName" class="input-field" placeholder="e.g. Mr. MILIND PATIL" required>
+          </div>
+          <div class="input-group">
+            <label class="input-label">Type (TH / PR)</label>
+            <select id="editLectureType" class="input-field" style="padding-left: 12px;" required>
+              <option value="TH">TH (Theory)</option>
+              <option value="PR">PR (Practical)</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+          <button type="button" class="btn-table-delete" id="btnDeleteFromEditModal" onclick="deleteCurrentEditSlot()" style="height: 42px; padding: 0 16px;">
+            <i class="fas fa-trash-alt"></i> Delete Slot
+          </button>
+          <div style="display: flex; gap: 10px;">
+            <button type="button" class="btn-filter-reset" onclick="closeEditTimetableModal()" style="height: 42px;">
+              Cancel
+            </button>
+            <button type="submit" id="btnSaveTimetableSlot" class="btn-primary" style="padding: 10px 24px;">
+              <i class="fas fa-cloud-upload-alt"></i> <span>Save & Update Cloud</span>
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       ADD NEW TIMETABLE SLOT MODAL
+       ======================================================================== -->
+  <div class="modal-overlay" id="addTimetableModal">
+    <div class="modal-box" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fas fa-plus-circle text-primary" style="color: #059669;"></i> Add New Lecture Slot</h3>
+        <button type="button" class="btn-close-modal" onclick="closeAddTimetableModal()">&times;</button>
+      </div>
+      <form id="addTimetableForm" onsubmit="saveNewTimetableSlot(event)">
+        
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div class="input-group">
+            <label class="input-label">Day of Week</label>
+            <select id="addDay" class="input-field" style="padding-left: 12px;" required>
+              <option value="Monday">Monday</option>
+              <option value="Tuesday">Tuesday</option>
+              <option value="Wednesday" selected>Wednesday</option>
+              <option value="Thursday">Thursday</option>
+              <option value="Friday">Friday</option>
+              <option value="Saturday">Saturday</option>
+            </select>
+          </div>
+          <div class="input-group">
+            <label class="input-label">Floor</label>
+            <select id="addFloor" class="input-field" style="padding-left: 12px;" required>
+              <option value="Ground Floor">Ground Floor</option>
+              <option value="First Floor">First Floor</option>
+              <option value="Second Floor">Second Floor</option>
+              <option value="Third Floor" selected>Third Floor</option>
+              <option value="Fourth Floor">Fourth Floor</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div class="input-group">
+            <label class="input-label">Time Slot</label>
+            <input type="text" id="addTimeSlot" class="input-field" list="timeSlotOptionsList" placeholder="e.g. 09:00 AM - 10:00 AM" required>
+            <datalist id="timeSlotOptionsList">
+              <option value="09:00 AM - 10:00 AM">
+              <option value="10:00 AM - 11:00 AM">
+              <option value="11:00 AM - 12:00 PM">
+              <option value="12:30 PM - 01:30 PM">
+              <option value="01:30 PM - 02:30 PM">
+            </datalist>
+          </div>
+          <div class="input-group">
+            <label class="input-label">Room No</label>
+            <input type="text" id="addRoomNo" class="input-field" list="addRoomSuggestions" placeholder="e.g. 329" required>
+            <datalist id="addRoomSuggestions">
+              <!-- Populated dynamically -->
+            </datalist>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div class="input-group">
+            <label class="input-label">Class / Div</label>
+            <input type="text" id="addClassDiv" class="input-field" placeholder="e.g. SYAN" required>
+          </div>
+          <div class="input-group">
+            <label class="input-label">Subject</label>
+            <input type="text" id="addSubject" class="input-field" placeholder="e.g. DTE" required>
+          </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 12px; margin-bottom: 22px;">
+          <div class="input-group">
+            <label class="input-label">Teacher Name</label>
+            <input type="text" id="addTeacherName" class="input-field" placeholder="e.g. MRS. SWATI POWAR" required>
+          </div>
+          <div class="input-group">
+            <label class="input-label">Type (TH / PR)</label>
+            <select id="addLectureType" class="input-field" style="padding-left: 12px;" required>
+              <option value="TH" selected>TH (Theory)</option>
+              <option value="PR">PR (Practical)</option>
+            </select>
+          </div>
         </div>
 
         <div style="display: flex; justify-content: flex-end; gap: 10px;">
-          <button type="button" class="btn-filter-reset" onclick="closeEditTimetableModal()" style="height: 42px;">
+          <button type="button" class="btn-filter-reset" onclick="closeAddTimetableModal()" style="height: 42px;">
             Cancel
           </button>
-          <button type="submit" id="btnSaveTimetableSlot" class="btn-primary" style="padding: 10px 24px;">
-            <i class="fas fa-cloud-upload-alt"></i> <span>Save & Update Cloud</span>
+          <button type="submit" id="btnSaveNewSlot" class="btn-primary" style="padding: 10px 24px; background: #059669; border-color: #059669;">
+            <i class="fas fa-cloud-upload-alt"></i> <span>Add & Sync to Cloud</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       IMPORT NEW TIMETABLE MODAL
+       ======================================================================== -->
+  <div class="modal-overlay" id="importTimetableModal">
+    <div class="modal-box import-modal-box">
+      <div class="modal-header">
+        <h3 class="modal-title"><i class="fas fa-file-import" style="color: #4F46E5;"></i> Import New Master Timetable</h3>
+        <button type="button" class="btn-close-modal" onclick="closeImportTimetableModal()">&times;</button>
+      </div>
+
+      <div class="import-helper-bar">
+        <span style="font-size: 12.5px; color: #475569; font-weight: 600;">
+          <i class="fas fa-info-circle" style="color: #4F46E5;"></i>
+          Supports <b>.CSV</b>, <b>.TSV</b>, <b>.XLSX / .XLS</b>, <b>.JSON</b> &amp; <b>Classroom Matrix Tables</b> (Paste / Upload)
+        </span>
+        <button type="button" class="btn-sample-csv" onclick="downloadSampleTimetableCsv()">
+          <i class="fas fa-download"></i> Download Sample CSV
+        </button>
+      </div>
+
+      <div class="import-source-tabs">
+        <button type="button" class="import-source-tab active" id="tabImportFile" onclick="switchImportSourceTab('file')">
+          <i class="fas fa-file-upload"></i> Upload File (.csv, .xlsx, .json)
+        </button>
+        <button type="button" class="import-source-tab" id="tabImportPaste" onclick="switchImportSourceTab('paste')">
+          <i class="fas fa-paste"></i> Paste Excel / Classroom Matrix
+        </button>
+      </div>
+
+      <div id="importSourceFilePane">
+        <div class="import-dropzone" id="importTimetableDropzone" onclick="document.getElementById('importTimetableFileInput').click()">
+          <input type="file" id="importTimetableFileInput" accept=".csv,.tsv,.txt,.xlsx,.xls,.json" style="display: none;" onchange="handleTimetableFileInputChange(event)">
+          <div class="import-dropzone-icon">
+            <i class="fas fa-cloud-upload-alt"></i>
+          </div>
+          <div class="import-dropzone-title" id="importDropzoneTitle">Click to choose file or drag &amp; drop here</div>
+          <div class="import-dropzone-sub" id="importDropzoneSub">Supports both 7-Column CSV/Excel and Classroom Matrix format (Room + MON–FRI)</div>
+        </div>
+      </div>
+
+      <div id="importSourcePastePane" style="display: none; margin-bottom: 14px;">
+        <textarea id="importPasteTextarea" class="input-field import-paste-textarea" rows="7" placeholder="Paste directly from Excel or text (e.g. CLASS ROOM TIME TABLE, Room 214, MON TUE WED THUR FRI, Subject & Teacher rows)..." oninput="handleTimetablePasteInput()"></textarea>
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; flex-wrap: wrap; gap: 8px;">
+          <span style="font-size: 11.5px; color: #64748B;">Tip: Copy cells directly from Excel and paste above (Ctrl+V).</span>
+          <button type="button" class="btn-sample-csv" onclick="loadRoom214MatrixSample()">
+            <i class="fas fa-magic"></i> Load Room 214 Matrix
+          </button>
+        </div>
+      </div>
+
+      <!-- Shown automatically when a Classroom Matrix (Room + MON..FRI grid) is detected -->
+      <div id="matrixImportOptions" class="matrix-options-card" style="display: none;">
+        <div class="matrix-options-header">
+          <i class="fas fa-th"></i> Classroom Matrix Detected — Configure Room, Floor, Class &amp; Time Slots
+        </div>
+        <div class="matrix-options-grid">
+          <div class="input-group">
+            <label class="input-label">Room No</label>
+            <input type="text" id="matrixRoomInput" class="input-field" placeholder="e.g. 214" oninput="rebuildMatrixPreview()">
+          </div>
+          <div class="input-group">
+            <label class="input-label">Floor</label>
+            <select id="matrixFloorSelect" class="input-field" onchange="rebuildMatrixPreview()">
+              <option value="Ground Floor">Ground Floor</option>
+              <option value="First Floor">First Floor</option>
+              <option value="Second Floor" selected>Second Floor</option>
+              <option value="Third Floor">Third Floor</option>
+              <option value="Fourth Floor">Fourth Floor</option>
+            </select>
+          </div>
+          <div class="input-group">
+            <label class="input-label">Class / Div</label>
+            <input type="text" id="matrixClassInput" class="input-field" placeholder="e.g. FYCM / FYIF" value="FYIF" oninput="rebuildMatrixPreview()">
+          </div>
+          <div class="input-group">
+            <label class="input-label">Starting Time Slot</label>
+            <select id="matrixStartSlotSelect" class="input-field" onchange="rebuildMatrixPreview()">
+              <option value="0" selected>Slot 1 (09:00 AM start)</option>
+              <option value="1">Slot 2 (10:00 AM start)</option>
+              <option value="2">Slot 3 (11:00 AM start)</option>
+              <option value="3">Slot 4 (12:30 PM start)</option>
+              <option value="4">Slot 5 (01:30 PM start)</option>
+            </select>
+          </div>
+          <div class="input-group">
+            <label class="input-label">Type (TH / PR)</label>
+            <select id="matrixTypeSelect" class="input-field" onchange="rebuildMatrixPreview()">
+              <option value="TH" selected>TH (Theory)</option>
+              <option value="PR">PR (Practical)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="import-helper-bar" style="margin-bottom: 12px; background: #EFF6FF; border-color: #BFDBFE;">
+        <span style="font-size: 12px; color: #1E40AF; font-weight: 600;">
+          <i class="fas fa-layer-group"></i> Imported slots will be added to your existing Firebase timetable. (To clear old data first, use <b>Delete Old Timetable</b>.)
+        </span>
+      </div>
+
+      <div id="importParseStatus" class="import-parse-status" style="display: none;"></div>
+
+      <div id="importPreviewWrapper" class="import-preview-wrapper" style="display: none;">
+        <table class="data-table import-preview-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Day</th>
+              <th>Time Slot</th>
+              <th>Floor</th>
+              <th>Room</th>
+              <th>Class</th>
+              <th>Subject</th>
+              <th>Type</th>
+              <th>Teacher</th>
+            </tr>
+          </thead>
+          <tbody id="importPreviewBody"></tbody>
+        </table>
+      </div>
+
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;">
+        <button type="button" class="btn-filter-reset" onclick="closeImportTimetableModal()" style="height: 42px;">
+          Cancel
+        </button>
+        <button type="button" id="btnConfirmImportTimetable" class="btn-import-tt" onclick="confirmImportTimetable()" disabled style="height: 42px;">
+          <i class="fas fa-cloud-upload-alt"></i> <span>Import &amp; Sync to Firebase</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       DELETE ALL OLD TIMETABLE FROM FIREBASE MODAL
+       ======================================================================== -->
+  <div class="modal-overlay" id="deleteAllTimetableModal">
+    <div class="modal-box" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="color: #DC2626;"><i class="fas fa-exclamation-triangle"></i> Delete Old Timetable (Firebase)</h3>
+        <button type="button" class="btn-close-modal" onclick="closeDeleteAllTimetableModal()">&times;</button>
+      </div>
+      <div class="delete-all-warning-box">
+        <p style="margin: 0 0 10px 0; font-size: 14px; font-weight: 700; color: #991B1B;">
+          Are you sure you want to delete ALL <span id="deleteAllSlotCount">0</span> old timetable slots from Firebase?
+        </p>
+        <p style="margin: 0; font-size: 13px; color: #7F1D1D; line-height: 1.5;">
+          This will permanently wipe all timetable entries in Firestore (<code>timetable_master</code> &amp; <code>timetable</code>) and immediately clear the timetable on all Floor Inspector devices.
+        </p>
+      </div>
+      <label class="delete-confirm-checkbox">
+        <input type="checkbox" id="confirmDeleteAllCheckbox" onchange="toggleDeleteAllConfirmBtn()">
+        <span>Yes, I confirm deleting all old timetable entries from Firebase.</span>
+      </label>
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;">
+        <button type="button" class="btn-filter-reset" onclick="closeDeleteAllTimetableModal()" style="height: 42px;">
+          Cancel
+        </button>
+        <button type="button" id="btnConfirmDeleteAllTimetable" class="btn-danger-tt" onclick="confirmDeleteAllTimetable()" disabled style="height: 42px;">
+          <i class="fas fa-trash-alt"></i> <span>Delete All from Firebase</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       DELETE REPORTS FROM FIREBASE MODAL
+       ======================================================================== -->
+  <div class="modal-overlay" id="deleteReportsModal">
+    <div class="modal-box" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="color: #DC2626;"><i class="fas fa-trash-alt"></i> Delete Reports from Firebase</h3>
+        <button type="button" class="btn-close-modal" onclick="closeDeleteReportsModal()">&times;</button>
+      </div>
+
+      <div class="import-mode-options" style="grid-template-columns: 1fr; margin-bottom: 14px;">
+        <label class="import-mode-card">
+          <input type="radio" name="deleteReportsScope" value="filtered" checked onchange="updateDeleteReportsWarning()">
+          <div class="import-mode-content">
+            <div class="import-mode-title"><i class="fas fa-filter text-primary"></i> Delete Currently Filtered Reports (<span id="deleteFilteredReportCount">0</span>)</div>
+            <div class="import-mode-desc">Deletes only the submitted inspection reports currently matched by your Date, Status, Inspector, and Search filters.</div>
+          </div>
+        </label>
+        <label class="import-mode-card">
+          <input type="radio" name="deleteReportsScope" value="all" onchange="updateDeleteReportsWarning()">
+          <div class="import-mode-content">
+            <div class="import-mode-title"><i class="fas fa-exclamation-triangle text-danger"></i> Delete ALL Reports in Firebase</div>
+            <div class="import-mode-desc">Permanently wipes every inspection record in Firebase Firestore (<code>lecture_checks</code>) across all dates.</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="delete-all-warning-box" id="deleteReportsWarningBox">
+        <p id="deleteReportsWarningText" style="margin: 0; font-size: 13px; font-weight: 700; color: #991B1B; line-height: 1.5;"></p>
+      </div>
+
+      <label class="delete-confirm-checkbox">
+        <input type="checkbox" id="confirmDeleteReportsCheckbox" onchange="toggleDeleteReportsConfirmBtn()">
+        <span>Yes, permanently delete these inspection reports from Firebase.</span>
+      </label>
+
+      <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;">
+        <button type="button" class="btn-filter-reset" onclick="closeDeleteReportsModal()" style="height: 42px;">
+          Cancel
+        </button>
+        <button type="button" id="btnConfirmDeleteReports" class="btn-danger-tt" onclick="confirmDeleteReports()" disabled style="height: 42px;">
+          <i class="fas fa-trash-alt"></i> <span>Delete from Firebase</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       CHECKER LECTURE INSPECTION MODAL
+       ======================================================================== -->
+  <div class="modal-overlay" id="checkerInspectModal">
+    <div class="modal-box" style="max-width: 500px; padding: 0; overflow: hidden;">
+      <div class="inspect-modal-header">
+        <div style="display: flex; align-items: center; gap: 12px;">
+          <div class="inspect-room-icon"><i class="fas fa-door-open"></i></div>
+          <div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <h3 id="inspectRoomTitle" style="margin: 0; color: #FFFFFF; font-size: 18px; font-weight: 800;">Room</h3>
+              <span id="inspectTypePill" class="inspect-type-pill">TH</span>
+            </div>
+            <p id="inspectSlotSubtitle" style="margin: 2px 0 0; color: rgba(255,255,255,0.85); font-size: 12px; font-weight: 600;"></p>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal" style="color: #FFFFFF; background: rgba(255,255,255,0.18); border-radius: 50%; width: 32px; height: 32px;" onclick="closeCheckerInspectModal()">&times;</button>
+      </div>
+
+      <form id="checkerInspectForm" onsubmit="submitCheckerInspection(event)" style="padding: 20px;">
+        <div class="inspect-meta-pills">
+          <span class="inspect-meta-pill"><i class="fas fa-graduation-cap"></i> <b id="inspectClassDisplay">-</b></span>
+          <span class="inspect-meta-pill"><i class="fas fa-layer-group"></i> <b id="inspectFloorDisplay">-</b></span>
+        </div>
+
+        <div class="input-group" style="margin-bottom: 12px;">
+          <label class="input-label">Subject</label>
+          <input type="text" id="inspectSubjectInput" class="input-field" placeholder="Subject" required>
+        </div>
+
+        <div class="input-group" style="margin-bottom: 14px;">
+          <label class="input-label">Teacher / Faculty Name</label>
+          <input type="text" id="inspectTeacherInput" class="input-field" placeholder="Teacher Name" required>
+        </div>
+
+        <div class="input-group" style="margin-bottom: 14px;">
+          <label class="input-label">Inspection Status *</label>
+          <div class="inspect-status-toggle">
+            <button type="button" class="inspect-status-btn taken active" id="btnMarkTaken" onclick="selectInspectStatus('TAKEN')">
+              <i class="fas fa-check-circle"></i> <span>TAKEN</span>
+            </button>
+            <button type="button" class="inspect-status-btn not-taken" id="btnMarkNotTaken" onclick="selectInspectStatus('NOT_TAKEN')">
+              <i class="fas fa-times-circle"></i> <span>NOT TAKEN</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="input-group" style="margin-bottom: 16px;">
+          <label class="input-label">Remark (Optional)</label>
+          <div class="quick-remark-chips">
+            <button type="button" class="quick-remark-chip" onclick="setInspectRemark('Teacher Absent')">Teacher Absent</button>
+            <button type="button" class="quick-remark-chip" onclick="setInspectRemark('Proxy Lecture')">Proxy Lecture</button>
+            <button type="button" class="quick-remark-chip" onclick="setInspectRemark('Students Free')">Students Free</button>
+            <button type="button" class="quick-remark-chip" onclick="setInspectRemark('Lab Conducted')">Lab Conducted</button>
+          </div>
+          <input type="text" id="inspectRemarkInput" class="input-field" placeholder="Add observation remark...">
+        </div>
+
+        <div style="display: flex; justify-content: flex-end; gap: 10px;">
+          <button type="button" class="btn-filter-reset" onclick="closeCheckerInspectModal()" style="height: 42px;">Cancel</button>
+          <button type="submit" id="btnSubmitInspection" class="btn-primary" style="padding: 10px 22px;">
+            <i class="fas fa-lock"></i> <span>Save &amp; Submit</span>
           </button>
         </div>
       </form>
@@ -891,7 +1440,7 @@
   <!-- Firebase Config & Master App Scripts -->
   <script src="firebase-config.js?v=20260901_4" onerror="this.onerror=null;this.src='js/firebase-config.js?v=20260901_4';"></script>
   <script src="timetable-data.js?v=20260901_4" onerror="this.onerror=null;this.src='js/timetable-data.js?v=20260901_4';"></script>
-  <script src="app.js?v=20260901_4" onerror="this.onerror=null;this.src='js/app.js?v=20260901_4';"></script>
+  <script src="app.js?v=20261214_11" onerror="this.onerror=null;this.src='js/app.js?v=20261214_11';"></script>
 
 </body>
 </html>
