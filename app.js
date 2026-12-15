@@ -2145,6 +2145,22 @@ function getPendingLecturesForDate(targetDate, existingChecks) {
   return pendingCandidates;
 }
 
+/** Resolve TH/PR lecture type for a report record, falling back to master timetable. */
+function getReportLectureType(r) {
+  const matchedMaster = (!r.lectureType && !r.type && Array.isArray(masterTimetableEntries))
+    ? masterTimetableEntries.find(e =>
+        String(e.roomNo || '').trim() === String(r.classRoom || '').trim() &&
+        String(e.classDiv || '').trim().toLowerCase() === String(r.className || '').trim().toLowerCase() &&
+        String(e.subject || '').trim().toLowerCase() === String(r.subject || '').trim().toLowerCase()
+      )
+    : null;
+  return normalizeLectureType(r.lectureType || r.type || matchedMaster?.lectureType, {
+    classDiv: r.className,
+    subject: r.subject,
+    roomNo: r.classRoom
+  });
+}
+
 function filterReports() {
   const fromDate = document.getElementById('reportFromDate').value;
   const toDate = document.getElementById('reportToDate').value;
@@ -2225,7 +2241,7 @@ function filterReports() {
     if (b2) b2.textContent = countText;
 
     if (filtered.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="11" style="text-align: center; padding: 30px; color: var(--text-muted);">No inspection records found for the selected filters.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="12" style="text-align: center; padding: 30px; color: var(--text-muted);">No inspection records found for the selected filters.</td></tr>';
       return;
     }
 
@@ -2235,6 +2251,7 @@ function filterReports() {
       const isPending = statusUpper === 'PENDING';
       const badgeClass = isPending ? 'pending' : (isNotTaken ? 'not-taken' : 'taken');
       const badgeLabel = isPending ? '⏳ PENDING' : (isNotTaken ? '✕ NOT TAKEN' : '✓ TAKEN');
+      const reportType = getReportLectureType(r);
 
       const isRealDoc = Boolean(r.id) && !r.isVirtualPending && !String(r.id).startsWith('pending_');
 
@@ -2245,6 +2262,7 @@ function filterReports() {
           <td style="text-align: center;"><span class="room-badge">${r.classRoom || 'N/A'}</span></td>
           <td><b>${r.className || 'N/A'}</b></td>
           <td><b>${r.subject || 'N/A'}</b></td>
+          <td style="text-align: center;"><span class="type-badge ${reportType === 'PR' ? 'pr' : 'th'}">${reportType}</span></td>
           <td>${(r.lecturerName || 'N/A').toUpperCase()}</td>
           <td>${r.lectureSlotId || r.startTime || 'N/A'}</td>
           <td style="text-align: center;">
@@ -2279,7 +2297,7 @@ function filterReports() {
     return;
   }
 
-  tbody.innerHTML = '<tr><td colspan="11" style="text-align: center; padding: 20px;"><i class="fas fa-spinner fa-spin"></i> Loading inspection records...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="12" style="text-align: center; padding: 20px;"><i class="fas fa-spinner fa-spin"></i> Loading inspection records...</td></tr>';
 
   // Efficient targeted date query from IndexedDB Cache / Firestore
   let queryRef = db.collection('lecture_checks');
@@ -2292,7 +2310,7 @@ function filterReports() {
     snapshot.forEach(doc => records.push({ id: doc.id, ...doc.data() }));
     processRecords(records);
   }).catch(err => {
-    tbody.innerHTML = `<tr><td colspan="11" style="text-align: center; color: var(--danger); padding: 20px;">Error loading records: ${err.message}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="12" style="text-align: center; color: var(--danger); padding: 20px;">Error loading records: ${err.message}</td></tr>`;
   });
 }
 
@@ -2308,7 +2326,7 @@ function exportReportsToCSV() {
 
   // UTF-8 BOM so Marathi / Indian names open cleanly in MS Excel
   let csvContent = "data:text/csv;charset=utf-8,\uFEFF";
-  csvContent += "Sr,Date,Time Slot,Room No,Class/Division,Subject,Teacher Name,Inspection Status,Checked By,Checker Remark\r\n";
+  csvContent += "Sr,Date,Time Slot,Room No,Class/Division,Subject,Type,Teacher Name,Inspection Status,Checked By,Checker Remark\r\n";
 
   currentFilteredReports.forEach((r, idx) => {
     const row = [
@@ -2318,6 +2336,7 @@ function exportReportsToCSV() {
       `"${r.classRoom || ''}"`,
       `"${r.className || ''}"`,
       `"${r.subject || ''}"`,
+      `"${getReportLectureType(r)}"`,
       `"${r.lecturerName || ''}"`,
       `"${(r.status || '').toUpperCase()}"`,
       `"${r.checkedBy || ''}"`,
