@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
   
   <!-- Master Stylesheet -->
-  <link rel="stylesheet" href="style.css?v=20261215_12" onerror="this.onerror=null;this.href='css/style.css?v=20261215_12';">
+  <link rel="stylesheet" href="style.css?v=20261215_13" onerror="this.onerror=null;this.href='css/style.css?v=20261215_13';">
 
   <!-- Firebase Web SDK (v10 Compat) -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
@@ -777,25 +777,16 @@
                 </div>
               </div>
 
-              <!-- Filter Actions: Add Slot, Import, Delete All, Reset & Push to Cloud Buttons -->
+              <!-- Filter Actions: Import, Delete All & Reset Buttons -->
               <div class="filter-actions-wrapper" style="align-self: flex-end; display: flex; gap: 8px; flex-wrap: wrap;">
-                <button type="button" class="btn-primary" onclick="openAddTimetableModal()" style="height: 44px; padding: 0 16px; font-weight: 700; font-size: 13px; white-space: nowrap; background: #059669; border-color: #059669;">
-                  <i class="fas fa-plus-circle"></i> <span>+ Add Lecture Slot</span>
-                </button>
                 <button type="button" class="btn-import-tt" onclick="openImportTimetableModal()">
                   <i class="fas fa-file-import"></i> <span>Import New Timetable</span>
-                </button>
-                <button type="button" class="btn-mark-th" onclick="markAllTimetableAsTH()" title="Mark all current timetable slots in Firebase as Theory (TH)">
-                  <i class="fas fa-check-double"></i> <span>Mark All as TH</span>
                 </button>
                 <button type="button" class="btn-danger-tt" onclick="openDeleteAllTimetableModal()">
                   <i class="fas fa-trash-alt"></i> <span>Delete Old Timetable</span>
                 </button>
                 <button type="button" class="btn-filter-reset" onclick="resetTimetableFilters()" style="height: 44px; padding: 0 16px; font-weight: 700;">
                   <i class="fas fa-undo-alt"></i> Reset
-                </button>
-                <button type="button" class="btn-primary" onclick="forceSyncTimetableToCloud()" style="height: 44px; padding: 0 16px; font-weight: 700; font-size: 13px; white-space: nowrap;">
-                  <i class="fas fa-cloud-upload-alt"></i> <span>Push to Cloud</span>
                 </button>
               </div>
 
@@ -1440,7 +1431,7 @@
   <!-- Firebase Config & Master App Scripts -->
   <script src="firebase-config.js?v=20260901_4" onerror="this.onerror=null;this.src='js/firebase-config.js?v=20260901_4';"></script>
   <script src="timetable-data.js?v=20260901_4" onerror="this.onerror=null;this.src='js/timetable-data.js?v=20260901_4';"></script>
-  <script src="app.js?v=20261215_12" onerror="this.onerror=null;this.src='js/app.js?v=20261215_12';"></script>
+  <script src="app.js?v=20261215_13" onerror="this.onerror=null;this.src='js/app.js?v=20261215_13';"></script>
 
 </body>
 </html>
