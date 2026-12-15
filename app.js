@@ -265,7 +265,17 @@ function applyRoleLayoutUI() {
   if (subEl) subEl.textContent = isChecker ? 'Inspector Workspace' : 'Admin Workspace';
   if (dashLbl) dashLbl.textContent = isChecker ? 'Lecture Checking' : 'Live Dashboard';
   if (repLbl) repLbl.textContent = isChecker ? 'My Reports' : 'Official Reports';
-  if (avatarEl) avatarEl.textContent = isChecker ? '🧑‍💼' : 'AD';
+  if (avatarEl) {
+    if (isChecker) {
+      const nameParts = (currentChecker?.name || '').trim().split(/\s+/).filter(Boolean);
+      const initials = nameParts.length >= 2
+        ? `${nameParts[0][0]}${nameParts[nameParts.length - 1][0]}`.toUpperCase()
+        : (nameParts[0]?.slice(0, 2).toUpperCase() || 'FI');
+      avatarEl.textContent = initials;
+    } else {
+      avatarEl.textContent = 'AD';
+    }
+  }
   if (adminControls) adminControls.style.display = isChecker ? 'none' : '';
   if (checkerBanner) checkerBanner.style.display = isChecker ? 'flex' : 'none';
   if (checkerFiltersBar) checkerFiltersBar.style.display = isChecker ? 'flex' : 'none';
@@ -1533,7 +1543,7 @@ function renderCheckerDashboard() {
 
     bannerEl.innerHTML = `
       <div class="checker-banner-left">
-        <div class="checker-emoji-avatar">🧑‍💼</div>
+        <div class="checker-emoji-avatar"><i class="fas fa-user-shield" style="color: #FFFFFF; font-size: 24px;"></i></div>
         <div>
           <div style="font-size: 18px; font-weight: 800; letter-spacing: -0.01em;">Hello, ${escapeHtmlStr(currentChecker.name || 'Floor Inspector')} 👋</div>
           <div class="checker-banner-pills">
@@ -1955,7 +1965,7 @@ function renderCheckerProfile() {
   container.innerHTML = `
     <div class="checker-profile-card">
       <div style="display: flex; align-items: center; gap: 16px; margin-bottom: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--border-color);">
-        <div class="checker-emoji-avatar" style="background: #EFF6FF; border-color: #BFDBFE; width: 62px; height: 62px; font-size: 32px;">🧑‍💼</div>
+        <div class="checker-emoji-avatar" style="background: #EFF6FF; border-color: #BFDBFE; width: 62px; height: 62px; font-size: 26px;"><i class="fas fa-user-shield" style="color: #2563EB;"></i></div>
         <div>
           <h3 style="font-size: 19px; font-weight: 800; margin: 0;">${escapeHtmlStr(currentChecker.name || 'Floor Inspector')}</h3>
           <p style="font-size: 13px; color: var(--text-muted); margin: 3px 0 6px;">${escapeHtmlStr(currentChecker.email || '')}</p>
@@ -2774,7 +2784,7 @@ function openMemoInNewTab(record) {
 
           <div class="memo-content-body">
             <p class="memo-text-paragraph">
-              This has been observed that you have not conduct your class from <strong>${timeFormatted}</strong> on <strong>${insDateDisplay}</strong> of <strong>${classDiv} ${subject}</strong> .
+              This has been observed that you have not conduct your class from <strong>${timeFormatted}</strong> on <strong>${insDateDisplay}</strong> of <strong>Class ${classDiv}${subject ? ` Sub ${subject}` : ''}</strong>.
             </p>
             <p class="memo-text-paragraph">
               This is viewed seriously. You are hereby instructed to submit your written explanation within <strong>1 dyas</strong> from the receipt of this memo
@@ -2855,7 +2865,7 @@ function generateBatchMemos() {
 
         <div class="memo-content-body">
           <p class="memo-text-paragraph">
-            This has been observed that you have not conduct your class from <strong>${timeFormatted}</strong> on <strong>${insDateDisplay}</strong> of <strong>${classDiv} ${subject}</strong> .
+            This has been observed that you have not conduct your class from <strong>${timeFormatted}</strong> on <strong>${insDateDisplay}</strong> of <strong>Class ${classDiv}${subject ? ` Sub ${subject}` : ''}</strong>.
           </p>
           <p class="memo-text-paragraph">
             This is viewed seriously. You are hereby instructed to submit your written explanation within <strong>1 dyas</strong> from the receipt of this memo
@@ -4174,7 +4184,7 @@ function detectAndParseClassroomMatrix(gridRows, allowVerticalReshape = true) {
   for (let r = headerRowIdx + 1; r < bodyEndIdx; r++) {
     const row = gridRows[r] || [];
     const rowText = row.map(c => String(c || '').trim()).join(' ').toUpperCase();
-    if (rowText.includes('LUNCH BREAK') || rowText.includes('SHORT BREAK') || rowText.includes('RECESS')) continue;
+    if (/\b(LUNCH\s*BREAK|SHORT\s*BREAK|BREAK|RECESS)\b/.test(rowText)) continue;
     const hasDayContent = dayCols.some(dc => String(row[dc.colIdx] || '').trim() !== '');
     if (hasDayContent) bodyRows.push(row);
   }
