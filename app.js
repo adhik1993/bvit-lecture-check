@@ -52,12 +52,186 @@ const DEFAULT_SLOTS = [
 
 // Document Ready Initialization
 document.addEventListener('DOMContentLoaded', () => {
+  initThemeAndAnalyticsUI();
   initAuthUI();
   initDateSelectors();
   initNavigation();
   initFilters();
   initTimetableImportDropzone();
 });
+
+/** Initialize persisted Light/Dark theme and collapsible analytics state. */
+function initThemeAndAnalyticsUI() {
+  let savedTheme = 'light';
+  try {
+    savedTheme = localStorage.getItem('bvit_theme') || 'light';
+  } catch (_) {}
+  applyThemeUI(savedTheme === 'dark');
+
+  let isCollapsed = false;
+  try {
+    isCollapsed = localStorage.getItem('bvit_analytics_collapsed') === '1';
+  } catch (_) {}
+  applyAnalyticsCollapsedUI(isCollapsed);
+}
+
+/** Toggle Light/Dark mode and persist user preference in localStorage. */
+function toggleThemeMode() {
+  const isCurrentlyDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const nextDark = !isCurrentlyDark;
+  applyThemeUI(nextDark);
+  try {
+    localStorage.setItem('bvit_theme', nextDark ? 'dark' : 'light');
+  } catch (_) {}
+}
+
+function applyThemeUI(isDark) {
+  if (isDark) {
+    document.documentElement.setAttribute('data-theme', 'dark');
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+  const btn = document.getElementById('btnThemeToggle');
+  const icon = document.getElementById('themeToggleIcon');
+  if (btn) {
+    btn.classList.toggle('is-dark', isDark);
+    btn.title = isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode';
+  }
+  if (icon) {
+    icon.className = isDark ? 'fas fa-sun' : 'fas fa-moon';
+  }
+}
+
+/** Collapse or expand the dashboard analytics strip and persist choice. */
+function toggleAnalyticsCollapsed() {
+  const row = document.getElementById('dashboardAnalyticsRow');
+  if (!row) return;
+  const nextCollapsed = !row.classList.contains('collapsed');
+  applyAnalyticsCollapsedUI(nextCollapsed);
+  try {
+    localStorage.setItem('bvit_analytics_collapsed', nextCollapsed ? '1' : '0');
+  } catch (_) {}
+}
+
+function applyAnalyticsCollapsedUI(isCollapsed) {
+  const row = document.getElementById('dashboardAnalyticsRow');
+  const icon = document.getElementById('analyticsCollapseIcon');
+  if (row) row.classList.toggle('collapsed', isCollapsed);
+  if (icon) icon.className = isCollapsed ? 'fas fa-chevron-down' : 'fas fa-chevron-up';
+}
+
+/** Render SVG Donut chart and Floor/Slot compliance bars on Dashboard. */
+function updateDashboardAnalytics({ totalExpected, totalTaken, totalNotTaken, totalPending, mode, items }) {
+  const C = 2 * Math.PI * 46; // 289.0265
+  const segTaken = document.getElementById('donutSegTaken');
+  const segNotTaken = document.getElementById('donutSegNotTaken');
+  const segPending = document.getElementById('donutSegPending');
+  const pctEl = document.getElementById('analyticsDonutPct');
+  const pillEl = document.getElementById('analyticsCheckedPill');
+  const legTaken = document.getElementById('legendTakenVal');
+  const legNotTaken = document.getElementById('legendNotTakenVal');
+  const legPending = document.getElementById('legendPendingVal');
+  const barsContainer = document.getElementById('analyticsBreakdownBars');
+  const titleEl = document.getElementById('analyticsBreakdownTitle');
+  const subEl = document.getElementById('analyticsBreakdownSub');
+
+  const safeTotal = Math.max(0, Number(totalExpected) || 0);
+  const safeTaken = Math.max(0, Number(totalTaken) || 0);
+  const safeNotTaken = Math.max(0, Number(totalNotTaken) || 0);
+  const safePending = Math.max(0, Number(totalPending) || 0);
+  const checkedTotal = safeTaken + safeNotTaken;
+  const checkedPct = safeTotal > 0 ? Math.min(100, Math.round((checkedTotal / safeTotal) * 100)) : 0;
+
+  if (pctEl) pctEl.textContent = `${checkedPct}%`;
+  if (pillEl) pillEl.textContent = `${checkedTotal}/${safeTotal} Checked`;
+  if (legTaken) legTaken.textContent = safeTaken;
+  if (legNotTaken) legNotTaken.textContent = safeNotTaken;
+  if (legPending) legPending.textContent = safePending;
+
+  const setArc = (el, len, offset) => {
+    if (!el) return;
+    el.setAttribute('stroke-dasharray', `${len.toFixed(2)} ${C.toFixed(2)}`);
+    el.setAttribute('stroke-dashoffset', `${offset.toFixed(2)}`);
+  };
+
+  if (safeTotal <= 0) {
+    setArc(segTaken, 0, 0);
+    setArc(segNotTaken, 0, 0);
+    setArc(segPending, 0, 0);
+  } else {
+    const takenLen = (safeTaken / safeTotal) * C;
+    const notTakenLen = (safeNotTaken / safeTotal) * C;
+    const pendingLen = Math.max(0, C - takenLen - notTakenLen);
+    setArc(segTaken, takenLen, 0);
+    setArc(segNotTaken, notTakenLen, -takenLen);
+    setArc(segPending, pendingLen, -(takenLen + notTakenLen));
+  }
+
+  if (!barsContainer) return;
+
+  if (titleEl) {
+    titleEl.innerHTML = mode === 'SLOT'
+      ? '<i class="fas fa-clock text-primary"></i> Slot-Wise Progress'
+      : '<i class="fas fa-building text-primary"></i> Floor-Wise Compliance';
+  }
+  if (subEl) {
+    subEl.textContent = mode === 'SLOT'
+      ? 'Click any time slot bar to open rooms'
+      : 'Click any floor bar to filter live classrooms';
+  }
+
+  if (!items || items.length === 0) {
+    barsContainer.innerHTML = '<div class="analytics-empty-note">No scheduled lectures on this date.</div>';
+    return;
+  }
+
+  barsContainer.innerHTML = items.map(item => {
+    const tot = Math.max(0, item.total || 0);
+    const tPct = tot > 0 ? (item.taken / tot) * 100 : 0;
+    const ntPct = tot > 0 ? (item.notTaken / tot) * 100 : 0;
+    const checked = (item.taken || 0) + (item.notTaken || 0);
+    const isActive = mode === 'FLOOR'
+      ? (activeFloorFilter === item.key)
+      : checkerExpandedSlots.has(item.slotIndex);
+    const clickHandler = mode === 'FLOOR'
+      ? `selectFloorFromAnalytics('${escapeHtmlStr(item.key)}')`
+      : `focusCheckerSlotFromAnalytics(${Number(item.slotIndex)})`;
+
+    return `
+      <button type="button" class="floor-bar-item ${isActive ? 'active' : ''}" onclick="${clickHandler}">
+        <div class="floor-bar-meta">
+          <span class="floor-bar-name">${escapeHtmlStr(item.label)}</span>
+          <span class="floor-bar-stats">${checked}/${tot} checked (${item.taken} taken${item.notTaken > 0 ? `, ${item.notTaken} missed` : ''})</span>
+        </div>
+        <div class="floor-bar-track" aria-hidden="true">
+          <div class="floor-bar-seg-taken" style="width: ${tPct.toFixed(1)}%;"></div>
+          <div class="floor-bar-seg-not-taken" style="width: ${ntPct.toFixed(1)}%;"></div>
+        </div>
+      </button>
+    `;
+  }).join('');
+}
+
+function selectFloorFromAnalytics(floorKey) {
+  const tabBtn = Array.from(document.querySelectorAll('#floorTabsContainer .floor-tab-btn'))
+    .find(b => b.getAttribute('data-floor') === floorKey);
+  if (tabBtn) {
+    tabBtn.click();
+  } else {
+    activeFloorFilter = floorKey || 'ALL';
+    renderDashboard();
+  }
+  const slotsEl = document.getElementById('slotsContainer');
+  if (slotsEl) slotsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function focusCheckerSlotFromAnalytics(slotIndex) {
+  if (!Number.isFinite(slotIndex)) return;
+  checkerExpandedSlots.add(slotIndex);
+  renderCheckerDashboard();
+  const card = document.querySelector(`.checker-slot-card[data-slot-index="${slotIndex}"]`);
+  if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 
 /* ==========================================================================
    1. AUTHENTICATION & SESSION MANAGEMENT (ADMIN + FLOOR INSPECTOR)
@@ -1071,6 +1245,13 @@ function renderDashboard() {
 
   let totalExpected = 0;
   let totalDisplayedCards = 0;
+  const floorBreakdownMap = {
+    'Ground Floor': { key: 'Ground Floor', label: 'Ground Floor (Labs)', taken: 0, notTaken: 0, total: 0 },
+    'First Floor': { key: 'First Floor', label: 'First Floor', taken: 0, notTaken: 0, total: 0 },
+    'Second Floor': { key: 'Second Floor', label: 'Second Floor', taken: 0, notTaken: 0, total: 0 },
+    'Third Floor': { key: 'Third Floor', label: 'Third Floor', taken: 0, notTaken: 0, total: 0 },
+    'Fourth Floor': { key: 'Fourth Floor', label: 'Fourth Floor', taken: 0, notTaken: 0, total: 0 }
+  };
 
   const hasFilterSelected = (activeSlotFilter !== '' && activeSlotFilter !== 'ALL') ||
     (activeStatusFilter !== '' && activeStatusFilter !== 'ALL') ||
@@ -1146,6 +1327,21 @@ function renderDashboard() {
       if (status === 'TAKEN') slotTakenCount++;
       else if (status === 'NOT_TAKEN') slotNotTakenCount++;
       else slotPendingCount++;
+
+      // Track floor compliance for dashboard analytics strip
+      let normFloor = canonicalFloorNameWeb(card.floor || '');
+      if (normFloor === 'Ground Floor (Labs & W/S)') normFloor = 'Ground Floor';
+      if (!normFloor || !floorBreakdownMap[normFloor]) {
+        const matchedKey = ['Ground Floor', 'First Floor', 'Second Floor', 'Third Floor', 'Fourth Floor']
+          .find(fKey => isRoomOnFloorWeb(card.roomNo, fKey));
+        normFloor = matchedKey || normFloor || 'Other';
+      }
+      if (!floorBreakdownMap[normFloor]) {
+        floorBreakdownMap[normFloor] = { key: normFloor, label: normFloor, taken: 0, notTaken: 0, total: 0 };
+      }
+      floorBreakdownMap[normFloor].total++;
+      if (status === 'TAKEN') floorBreakdownMap[normFloor].taken++;
+      else if (status === 'NOT_TAKEN') floorBreakdownMap[normFloor].notTaken++;
 
       // If no filter selected, don't show cards
       if (!hasFilterSelected) return '';
@@ -1245,6 +1441,16 @@ function renderDashboard() {
   document.getElementById('barTaken').style.width = `${takenPct}%`;
   document.getElementById('barNotTaken').style.width = `${notTakenPct}%`;
   document.getElementById('barPending').style.width = `${pendingPct}%`;
+
+  const floorItems = Object.values(floorBreakdownMap).filter(f => f.total > 0);
+  updateDashboardAnalytics({
+    totalExpected,
+    totalTaken,
+    totalNotTaken,
+    totalPending,
+    mode: 'FLOOR',
+    items: floorItems
+  });
 
   if (!hasFilterSelected) {
     slotsContainer.innerHTML = `
@@ -1812,6 +2018,27 @@ function renderCheckerDashboard() {
   document.getElementById('barTaken').style.width = `${takenPct}%`;
   document.getElementById('barNotTaken').style.width = `${notTakenPct}%`;
   document.getElementById('barPending').style.width = `${pendingPct}%`;
+
+  const slotAnalyticsItems = builtSlots.map(item => {
+    const taken = item.enrichedCards.filter(c => c.status === 'TAKEN').length;
+    const notTaken = item.enrichedCards.filter(c => c.status === 'NOT_TAKEN').length;
+    return {
+      slotIndex: item.slot.index,
+      label: `Slot ${item.slot.index} (${item.slot.start})`,
+      taken,
+      notTaken,
+      total: item.totalInSlot
+    };
+  }).filter(s => s.total > 0);
+
+  updateDashboardAnalytics({
+    totalExpected,
+    totalTaken,
+    totalNotTaken,
+    totalPending,
+    mode: 'SLOT',
+    items: slotAnalyticsItems
+  });
 
   updateStatCardActiveStates(checkerStatusFilter);
 }

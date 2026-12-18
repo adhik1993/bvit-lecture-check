@@ -13,8 +13,19 @@
   <!-- FontAwesome 6 Pro CDN -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css">
   
+  <!-- Apply saved theme before first paint to prevent flash -->
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('bvit_theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
+
   <!-- Master Stylesheet -->
-  <link rel="stylesheet" href="style.css?v=20261215_13" onerror="this.onerror=null;this.href='css/style.css?v=20261215_13';">
+  <link rel="stylesheet" href="style.css?v=20261218_14" onerror="this.onerror=null;this.href='css/style.css?v=20261218_14';">
 
   <!-- Firebase Web SDK (v10 Compat) -->
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
@@ -226,7 +237,11 @@
             <input type="date" id="mainDatePicker" class="date-input">
           </div>
 
-          <button class="btn-icon" onclick="renderDashboard()" title="Refresh Live Data">
+          <button type="button" class="btn-icon btn-theme-toggle" id="btnThemeToggle" onclick="toggleThemeMode()" title="Switch to Dark Mode" aria-label="Toggle Light and Dark Theme">
+            <i class="fas fa-moon" id="themeToggleIcon"></i>
+          </button>
+
+          <button class="btn-icon" onclick="renderDashboard()" title="Refresh Live Data" aria-label="Refresh Live Data">
             <i class="fas fa-sync-alt"></i>
           </button>
         </div>
@@ -293,6 +308,65 @@
               <div class="progress-track"><div class="progress-bar" id="barPending" style="width: 0%;"></div></div>
             </div>
 
+          </div>
+
+          <!-- Live Inspection Analytics & Floor Compliance Strip -->
+          <div class="analytics-strip" id="dashboardAnalyticsRow">
+            <div class="analytics-card analytics-donut-card">
+              <div class="analytics-card-header">
+                <div>
+                  <h3 class="analytics-card-title"><i class="fas fa-chart-pie text-primary"></i> Daily Inspection Progress</h3>
+                  <p class="analytics-card-sub" id="analyticsCompletionSub">Checked vs pending breakdown</p>
+                </div>
+                <span class="analytics-pill-tag" id="analyticsCheckedPill">0% Checked</span>
+              </div>
+              <div class="analytics-donut-body">
+                <div class="analytics-donut-wrap" role="img" aria-label="Daily lecture inspection progress chart">
+                  <svg viewBox="0 0 120 120" class="analytics-donut-svg">
+                    <circle class="donut-track" cx="60" cy="60" r="46"></circle>
+                    <circle class="donut-seg-pending" id="donutSegPending" cx="60" cy="60" r="46" stroke-dasharray="0 289.03"></circle>
+                    <circle class="donut-seg-not-taken" id="donutSegNotTaken" cx="60" cy="60" r="46" stroke-dasharray="0 289.03"></circle>
+                    <circle class="donut-seg-taken" id="donutSegTaken" cx="60" cy="60" r="46" stroke-dasharray="0 289.03"></circle>
+                  </svg>
+                  <div class="analytics-donut-center">
+                    <span class="analytics-donut-pct" id="analyticsDonutPct">0%</span>
+                    <span class="analytics-donut-lbl">Checked</span>
+                  </div>
+                </div>
+                <div class="analytics-legend-list">
+                  <div class="analytics-legend-item">
+                    <span class="legend-dot taken"></span>
+                    <span class="legend-label">Taken</span>
+                    <strong class="legend-val" id="legendTakenVal">0</strong>
+                  </div>
+                  <div class="analytics-legend-item">
+                    <span class="legend-dot not-taken"></span>
+                    <span class="legend-label">Not Taken</span>
+                    <strong class="legend-val" id="legendNotTakenVal">0</strong>
+                  </div>
+                  <div class="analytics-legend-item">
+                    <span class="legend-dot pending"></span>
+                    <span class="legend-label">Pending</span>
+                    <strong class="legend-val" id="legendPendingVal">0</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="analytics-card analytics-bars-card">
+              <div class="analytics-card-header">
+                <div>
+                  <h3 class="analytics-card-title" id="analyticsBreakdownTitle"><i class="fas fa-building text-primary"></i> Floor-Wise Compliance</h3>
+                  <p class="analytics-card-sub" id="analyticsBreakdownSub">Click any bar to filter live classrooms</p>
+                </div>
+                <button type="button" class="btn-analytics-collapse" id="btnToggleAnalytics" onclick="toggleAnalyticsCollapsed()" title="Minimize or expand analytics" aria-label="Minimize or expand analytics">
+                  <i class="fas fa-chevron-up" id="analyticsCollapseIcon"></i>
+                </button>
+              </div>
+              <div class="analytics-bars-list" id="analyticsBreakdownBars">
+                <div class="analytics-empty-note">Waiting for live schedule data...</div>
+              </div>
+            </div>
           </div>
 
           <!-- Checker Quick Filter & Search Bar (Visible ONLY in CHECKER mode) -->
@@ -1431,7 +1505,7 @@
   <!-- Firebase Config & Master App Scripts -->
   <script src="firebase-config.js?v=20260901_4" onerror="this.onerror=null;this.src='js/firebase-config.js?v=20260901_4';"></script>
   <script src="timetable-data.js?v=20260901_4" onerror="this.onerror=null;this.src='js/timetable-data.js?v=20260901_4';"></script>
-  <script src="app.js?v=20261215_13" onerror="this.onerror=null;this.src='js/app.js?v=20261215_13';"></script>
+  <script src="app.js?v=20261218_14" onerror="this.onerror=null;this.src='js/app.js?v=20261218_14';"></script>
 
 </body>
 </html>
